@@ -26,10 +26,13 @@ impl Client {
         self.address
     }
 
-    pub fn username(&self) -> &Option<String> {
-        &self.username
+    pub fn username(&self) -> Option<String> {
+        self.username.clone()
     }
 
+    pub fn channels(&self) -> Vec<String> {
+        self.channels.clone()
+    }
     pub fn register_user(&mut self, username: String, channel: String) {
         self.username = Some(username);
         self.channels.push(channel);

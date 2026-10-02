@@ -1,6 +1,4 @@
-use std::{collections::HashMap, io::Write};
-
-use mio::{Token, net::TcpStream};
+use std::io::Write;
 
 use crate::client::Client;
 
@@ -17,6 +15,7 @@ pub struct MsgReadError {
 }
 
 const VALID_MSG_TYPES: [&str; 4] = ["TST", "USR", "ERR", "MSG"];
+pub const MAX_MSG_LENGTH: usize = 160;
 
 impl TcpMessage {
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -50,10 +49,12 @@ pub fn build_message(
     });
 }
 
-pub fn read_message(readn: usize, msg_buf: [u8; 160]) -> Result<TcpMessage, MsgReadError> {
+pub fn read_message(
+    readn: usize,
+    msg_buf: [u8; MAX_MSG_LENGTH],
+) -> Result<TcpMessage, MsgReadError> {
     let length = u32::from_be_bytes(msg_buf[0..4].try_into().unwrap()) as usize;
-    if readn != length || readn < 12 {
-        println!("readn = {readn} -- length == {length}");
+    if readn != length || readn < 12 || readn > MAX_MSG_LENGTH {
         return Err(MsgReadError {
             request_msg_id: None,
             err: String::from("invalid message length"),
@@ -72,14 +73,9 @@ pub fn read_message(readn: usize, msg_buf: [u8; 160]) -> Result<TcpMessage, MsgR
                     e
                 )),
             });
-            // return Err(Error::new(
-            //     ErrorKind::InvalidData,
-            //     format!("cannot convert message type bytes to string: {}", e),
-            // ));
         }
     };
     if !VALID_MSG_TYPES.contains(&msg_type.as_str()) {
-        // return Err(Error::new(ErrorKind::InvalidData, "invalid message type"));
         return Err(MsgReadError {
             request_msg_id: Some(id),
             err: String::from("invalid message type"),
@@ -93,10 +89,6 @@ pub fn read_message(readn: usize, msg_buf: [u8; 160]) -> Result<TcpMessage, MsgR
                 request_msg_id: Some(id),
                 err: String::from(format!("cannot convert payload bytes to string: {}", e)),
             });
-            // return Err(Error::new(
-            //     ErrorKind::InvalidData,
-            //     format!("cannot convert payload bytes to string: {}", e),
-            // ));
         }
     };
 
@@ -108,21 +100,13 @@ pub fn read_message(readn: usize, msg_buf: [u8; 160]) -> Result<TcpMessage, MsgR
     });
 }
 
-pub fn write_message(
-    clients: &mut HashMap<Token, Client>,
-    token: Token,
-    msg: TcpMessage,
-) -> Result<(), String> {
-    if let Some(c) = clients.get_mut(&token) {
-        if let Err(e) = c.socket().write_all(&msg.to_bytes()) {
-            return Err(format!(
-                "Error writing to client {}: {}",
-                c.address().to_string(),
-                e
-            ));
-        }
-        Ok(())
-    } else {
-        Err(String::from("token doesn't match any client"))
+pub fn write_message(client: &mut Client, msg: TcpMessage) -> Result<(), String> {
+    if let Err(e) = client.socket().write_all(&msg.to_bytes()) {
+        return Err(format!(
+            "Error writing to client {}: {}",
+            client.address().to_string(),
+            e
+        ));
     }
+    Ok(())
 }
