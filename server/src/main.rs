@@ -7,38 +7,85 @@ use std::{
 use mio::net::TcpListener;
 use mio::{Events, Interest, Poll, Token};
 
+use tracing::{error, info, warn};
+use tracing_subscriber::EnvFilter;
+
 use server::client::Client;
 use server::protocol;
 use server::tokenmanager::TokenManager;
 
 fn main() -> io::Result<()> {
+    // set up tracing for logging
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
+
     let args: Vec<String> = env::args().collect();
     if args.len() != 2 {
-        eprintln!("Invalid command arguments. Requires argument: <port>");
+        error!("Invalid command arguments. Requires argument: <port>");
+        info!("shutting down...");
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid command",
         ));
     }
 
-    let address = format!("0.0.0.0:{}", &args[1])
-        .parse()
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    info!("server starting...");
 
-    let mut server = TcpListener::bind(address)?;
+    let address = match format!("0.0.0.0:{}", &args[1]).parse() {
+        Ok(a) => a,
+        Err(e) => {
+            error!("failed to parse socket address");
+            info!("shutting down...");
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, e));
+        }
+    };
+
+    let mut server = match TcpListener::bind(address) {
+        Ok(s) => s,
+        Err(e) => {
+            error!("failed to bind to address {address}");
+            info!("shutting down...");
+            return Err(e);
+        }
+    };
 
     let mut tokenmanager = TokenManager::new();
-    let mut poll = Poll::new()?;
+
+    let mut poll = match Poll::new() {
+        Ok(poll) => poll,
+        Err(e) => {
+            error!("failed to create Poll instance: {:?}", e);
+            info!("shutting down...");
+            return Err(e);
+        }
+    };
     let mut events = Events::with_capacity(128);
 
     let listen_token = tokenmanager.allocate_token();
-    poll.registry()
-        .register(&mut server, listen_token, Interest::READABLE)?;
+    if let Err(e) = poll
+        .registry()
+        .register(&mut server, listen_token, Interest::READABLE)
+    {
+        error!(
+            "failed to register an the server listener to Poll instance: {:?}",
+            e
+        );
+        info!("shutting down...");
+        return Err(e);
+    }
 
     let mut clients: HashMap<Token, Client> = HashMap::new();
 
     loop {
-        poll.poll(&mut events, None)?;
+        if let Err(e) = poll.poll(&mut events, None) {
+            error!("failed to poll: {:?}", e);
+            info!("shutting down...");
+            return Err(e);
+        }
 
         for event in events.iter() {
             // new client connection
@@ -46,22 +93,31 @@ fn main() -> io::Result<()> {
                 let (socket, address) = match server.accept() {
                     Ok((s, a)) => (s, a),
                     Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => {
-                        eprintln!("client aborted connection: {e}");
+                        warn!("client aborted connection: {:?}", e);
                         continue;
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => {
+                        error!("failed to accept connection from client: {:?}", e);
+                        info!("shutting down...");
+                        return Err(e);
+                    }
                 };
-                println!("\nAccepting connection from {}", address.to_string());
+
+                info!("Accepting connection from {}", address.to_string());
 
                 // generate token to attach to client
                 let mut client = Client::new(socket, address);
                 let token = tokenmanager.allocate_token();
 
-                poll.registry().register(
+                if let Err(e) = poll.registry().register(
                     client.socket(),
                     token,
                     Interest::READABLE | Interest::WRITABLE,
-                )?;
+                ) {
+                    warn!("failed to register client socket to Poll instance: {:?}", e);
+                    continue;
+                }
+
                 clients.insert(token, client);
             }
             // event for existing client
@@ -76,34 +132,42 @@ fn main() -> io::Result<()> {
                         if let Some(c) = clients.get_mut(&event.token()) {
                             (c.socket().read(&mut message_buf), c.address(), c.username())
                         } else {
-                            eprintln!("Token is not associated with an existing client.");
+                            warn!("Token is not associated with an existing client.");
                             continue;
                         }
                     };
 
                     match read_result {
                         Ok(0) => {
-                            println!("Client {} disconnected.", client_address.to_string());
                             tokenmanager.free_token(event.token());
                             if let Some(mut c) = clients.remove(&event.token()) {
-                                poll.registry().deregister(c.socket())?;
+                                if let Err(e) = poll.registry().deregister(c.socket()) {
+                                    warn!("failed to deregister client socket: {:?}", e);
+                                    continue;
+                                }
                             }
+                            info!("Client {} disconnected.", client_address.to_string());
                         }
                         Ok(n) => {
                             // read incoming message. if any error, send an ERR message back to client
-                            let read_msg = match protocol::read_message(n, message_buf) {
+                            let read_msg = match protocol::read_message(
+                                n,
+                                message_buf[0..n].to_vec(),
+                            ) {
                                 Ok(m) => Some(m),
                                 Err(e) => {
-                                    match protocol::build_message("ERR", e.request_msg_id, e.err) {
-                                        Ok(m) => {
-                                            if let Some(c) = clients.get_mut(&event.token()) {
-                                                if let Err(e) = protocol::write_message(c, m) {
-                                                    eprintln!("{e}");
-                                                }
-                                            }
-                                        }
-                                        Err(e) => {
-                                            eprintln!("cannot build error message: {}", e);
+                                    warn!(
+                                        "failed to read message -- sending ERR message to client; error: {:?}",
+                                        e.err
+                                    );
+                                    if let Some(c) = clients.get_mut(&event.token()) {
+                                        if let Err(e) =
+                                            protocol::send_err_message(c, e.request_msg_id, e.err)
+                                        {
+                                            warn!(
+                                                "failed to send error message to client: {:?}",
+                                                e
+                                            );
                                         }
                                     }
                                     None
@@ -115,7 +179,7 @@ fn main() -> io::Result<()> {
                                 tokenmanager.free_token(event.token());
                                 if let Some(mut c) = clients.remove(&event.token()) {
                                     poll.registry().deregister(c.socket())?;
-                                    println!("Disconnected from {}", c.address());
+                                    info!("Disconnected from {}", c.address());
                                 }
                                 continue;
                             }
@@ -124,13 +188,12 @@ fn main() -> io::Result<()> {
                             let formatted_read_msg = read_msg.unwrap();
                             let mut close_connection = false;
 
-                            println!(
-                                "{} message received from client {}: length = {}; id = {}; payload = {}",
-                                formatted_read_msg.message_type,
-                                client_address.to_string(),
-                                formatted_read_msg.length,
-                                formatted_read_msg.id,
-                                formatted_read_msg.payload,
+                            info!(
+                                client = client_address.to_string(),
+                                msg_id = formatted_read_msg.id,
+                                msg_length = formatted_read_msg.length,
+                                msg_type = formatted_read_msg.message_type,
+                                "received message",
                             );
 
                             match formatted_read_msg.message_type.as_str() {
@@ -140,7 +203,7 @@ fn main() -> io::Result<()> {
                                         if let Err(e) =
                                             protocol::write_message(c, formatted_read_msg)
                                         {
-                                            eprintln!("{e}");
+                                            warn!("failed to echo TST message: {:?}", e);
                                             close_connection = true;
                                         }
                                     }
@@ -152,21 +215,16 @@ fn main() -> io::Result<()> {
                                             == formatted_read_msg.payload
                                     }) {
                                         // if username is already attached to an existing client, send an ERR message to client
-                                        match protocol::build_message(
-                                            "ERR",
-                                            Some(formatted_read_msg.id),
-                                            String::from("username already taken!"),
-                                        ) {
-                                            Ok(m) => {
-                                                if let Some(c) = clients.get_mut(&event.token()) {
-                                                    if let Err(e) = protocol::write_message(c, m) {
-                                                        eprintln!("{e}");
-                                                        close_connection = true;
-                                                    }
-                                                }
-                                            }
-                                            Err(e) => {
-                                                eprintln!("cannot build error message: {}", e);
+                                        if let Some(c) = clients.get_mut(&event.token()) {
+                                            if let Err(e) = protocol::send_err_message(
+                                                c,
+                                                Some(formatted_read_msg.id),
+                                                String::from("username already taken!"),
+                                            ) {
+                                                warn!(
+                                                    "failed to send error message to client: {:?}",
+                                                    e
+                                                );
                                                 close_connection = true;
                                             }
                                         }
@@ -184,7 +242,7 @@ fn main() -> io::Result<()> {
                                             if let Err(e) =
                                                 protocol::write_message(c, formatted_read_msg)
                                             {
-                                                eprintln!("{e}");
+                                                warn!("failed to echo USR message: {:?}", e);
                                                 close_connection = true;
                                             }
                                         }
@@ -199,19 +257,40 @@ fn main() -> io::Result<()> {
                                     if parts.len() > 1 {
                                         channel = parts[0];
                                         content = parts[1];
+                                    } else {
+                                        if let Some(c) = clients.get_mut(&event.token()) {
+                                            if let Err(e) = protocol::send_err_message(
+                                                c,
+                                                Some(formatted_read_msg.id),
+                                                String::from(
+                                                    "missing information in payload -- payload format should be <channel_name> <chat_content>",
+                                                ),
+                                            ) {
+                                                warn!(
+                                                    "failed to send error message to client: {:?}",
+                                                    e
+                                                );
+                                                close_connection = true;
+                                            }
+                                        }
                                     }
 
                                     // if sender's username is not available, disconnect
                                     if username.is_none() {
-                                        eprintln!(
-                                            "there is no username registered for this client"
-                                        );
-                                        tokenmanager.free_token(event.token());
-                                        if let Some(mut c) = clients.remove(&event.token()) {
-                                            poll.registry().deregister(c.socket())?;
-                                            println!("Disconnected from {}", c.address());
+                                        warn!("there is no username registered for this client");
+                                        if let Some(c) = clients.get_mut(&event.token()) {
+                                            if let Err(e) = protocol::send_err_message(
+                                                c,
+                                                Some(formatted_read_msg.id),
+                                                String::from("no user registered for this client"),
+                                            ) {
+                                                warn!(
+                                                    "failed to send error message to client: {:?}",
+                                                    e
+                                                );
+                                                close_connection = true;
+                                            }
                                         }
-                                        continue;
                                     }
 
                                     let sender = username.unwrap();
@@ -228,6 +307,7 @@ fn main() -> io::Result<()> {
                                     // broadcast request chat message to all users in the channel
                                     for client in channel_users {
                                         let mut msg_id = None;
+                                        // if this client is the message sender, use the same message id as the request message
                                         if client.username().unwrap() == sender {
                                             msg_id = Some(formatted_read_msg.id);
                                         }
@@ -239,19 +319,19 @@ fn main() -> io::Result<()> {
                                         ) {
                                             Ok(m) => {
                                                 if let Err(e) = protocol::write_message(client, m) {
-                                                    eprintln!("{e}");
+                                                    warn!("failed to write MSG message: {:?}", e);
                                                     close_connection = true;
                                                 }
                                             }
                                             Err(e) => {
-                                                eprintln!("cannot build MSG message: {}", e);
+                                                warn!("cannot build MSG message: {}", e);
                                                 close_connection = true;
                                             }
                                         }
                                     }
                                 }
                                 _ => {
-                                    eprintln!("invalid message type");
+                                    warn!("invalid message type");
                                     close_connection = true;
                                 }
                             }
@@ -260,13 +340,13 @@ fn main() -> io::Result<()> {
                                 tokenmanager.free_token(event.token());
                                 if let Some(mut c) = clients.remove(&event.token()) {
                                     poll.registry().deregister(c.socket())?;
-                                    println!("Disconnected from {}", c.address());
+                                    info!("Disconnected from {}", c.address());
                                 }
                                 continue;
                             }
                         }
                         Err(e) => {
-                            eprintln!(
+                            warn!(
                                 "Error reading from client {}: {}",
                                 client_address.to_string(),
                                 e
@@ -274,7 +354,7 @@ fn main() -> io::Result<()> {
                             tokenmanager.free_token(event.token());
                             if let Some(mut c) = clients.remove(&event.token()) {
                                 poll.registry().deregister(c.socket())?;
-                                println!("Disconnected from {}", c.address());
+                                info!("Disconnected from {}", c.address());
                             }
                         }
                     }
