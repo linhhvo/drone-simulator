@@ -18,8 +18,8 @@ pub struct MsgReadError {
     pub err: String,
 }
 
-const VALID_MSG_TYPES: [&str; 4] = ["TST", "USR", "ERR", "MSG"];
-pub const MAX_MSG_LENGTH: usize = 160;
+const VALID_MSG_TYPES: [&str; 4] = ["TST ", "USR ", "ERR ", "MSG "];
+pub const MAX_MSG_LENGTH: usize = 4096;
 
 impl ProtocolMessage {
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -38,10 +38,9 @@ pub fn build_message(
     msg_payload: String,
 ) -> Result<ProtocolMessage, String> {
     let length = 12 + msg_payload.len();
-
     let id = msg_id.unwrap_or_else(|| stdrandom::random_u32());
 
-    if !VALID_MSG_TYPES.contains(&msg_type) {
+    if !VALID_MSG_TYPES.contains(&format!("{} ", msg_type).as_str()) {
         debug!(
             "got message type: {:?} -- valid message types: {:?}",
             msg_type, VALID_MSG_TYPES
@@ -61,7 +60,8 @@ pub fn build_message(
 /// Decode each component to corresponding readable types then returns a TcpMessage instance.
 pub fn parse_message(msg_buf: Vec<u8>) -> Result<ProtocolMessage, MsgReadError> {
     let readn = msg_buf.len();
-    if readn < 12 || readn > MAX_MSG_LENGTH {
+    let length = u32::from_be_bytes(msg_buf[0..4].try_into().unwrap()) as usize;
+    if length != readn || length < 12 || length > MAX_MSG_LENGTH {
         debug!(
             "read bytes size: {} -- max allowed msg length: {}",
             readn, MAX_MSG_LENGTH
@@ -72,13 +72,12 @@ pub fn parse_message(msg_buf: Vec<u8>) -> Result<ProtocolMessage, MsgReadError> 
         });
     }
 
-    let length = u32::from_be_bytes(msg_buf[0..4].try_into().unwrap()) as usize;
     let id = u32::from_be_bytes(msg_buf[4..8].try_into().unwrap());
 
-    let msg_type = match str::from_utf8(&msg_buf[8..11]) {
-        Ok(t) => t.to_uppercase(),
+    let msg_type = match str::from_utf8(&msg_buf[8..12]) {
+        Ok(t) => t,
         Err(e) => {
-            debug!("message type bytes: {:?}", &msg_buf[8..11]);
+            debug!("message type bytes: {:?}", &msg_buf[8..12]);
             return Err(MsgReadError {
                 request_msg_id: Some(id),
                 err: String::from(format!(
@@ -88,7 +87,7 @@ pub fn parse_message(msg_buf: Vec<u8>) -> Result<ProtocolMessage, MsgReadError> 
             });
         }
     };
-    if !VALID_MSG_TYPES.contains(&msg_type.as_str()) {
+    if !VALID_MSG_TYPES.contains(&msg_type) {
         debug!(
             "got message type: {:?} -- valid message types: {:?}",
             msg_type, VALID_MSG_TYPES
@@ -112,7 +111,7 @@ pub fn parse_message(msg_buf: Vec<u8>) -> Result<ProtocolMessage, MsgReadError> 
     return Ok(ProtocolMessage {
         length,
         id,
-        message_type: String::from(msg_type),
+        message_type: String::from(msg_type.trim()),
         payload: String::from(payload),
     });
 }
@@ -166,56 +165,72 @@ mod tests {
 
     #[test]
     fn read_tst_msg_valid() {
-        let msg = ProtocolMessage {
+        let expected = ProtocolMessage {
             length: 16,
             id: 2,
             message_type: String::from("TST"),
             payload: String::from("test"),
         };
-        let expected: Vec<u8> = vec![
+        let bytes: Vec<u8> = vec![
             0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x02, 0x54, 0x53, 0x54, 0x20, 0x74, 0x65,
             0x73, 0x74,
         ];
 
-        let result = parse_message(expected);
+        let result = parse_message(bytes);
 
-        assert_eq!(result.unwrap(), msg);
+        assert_eq!(result.unwrap(), expected);
     }
 
     #[test]
     fn read_usr_msg_valid() {
-        let msg = ProtocolMessage {
+        let expected = ProtocolMessage {
             length: 18,
             id: 3,
             message_type: String::from("USR"),
             payload: String::from("cookie"),
         };
-        let expected: Vec<u8> = vec![
+        let bytes: Vec<u8> = vec![
             0x00, 0x00, 0x00, 0x12, 0x00, 0x00, 0x00, 0x03, 0x55, 0x53, 0x52, 0x20, 0x63, 0x6F,
             0x6F, 0x6B, 0x69, 0x65,
         ];
 
-        let result = parse_message(expected);
+        let result = parse_message(bytes);
 
-        assert_eq!(result.unwrap(), msg);
+        assert_eq!(result.unwrap(), expected);
     }
 
     #[test]
     fn read_chat_msg_valid() {
-        let msg = ProtocolMessage {
+        let expected = ProtocolMessage {
             length: 22,
             id: 4,
             message_type: String::from("MSG"),
             payload: String::from("general hi"),
         };
-        let expected: Vec<u8> = vec![
+        let bytes: Vec<u8> = vec![
             0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00, 0x04, 0x4D, 0x53, 0x47, 0x20, 0x67, 0x65,
             0x6E, 0x65, 0x72, 0x61, 0x6C, 0x20, 0x68, 0x69,
         ];
 
-        let result = parse_message(expected);
+        let result = parse_message(bytes);
 
-        assert_eq!(result.unwrap(), msg);
+        assert_eq!(result.unwrap(), expected);
+    }
+
+    #[test]
+    fn read_msg_empty_payload() {
+        let expected = ProtocolMessage {
+            length: 12,
+            id: 7,
+            message_type: String::from("TST"),
+            payload: String::from(""),
+        };
+        let bytes: Vec<u8> = vec![
+            0x00, 0x00, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x07, 0x54, 0x53, 0x54, 0x20,
+        ]; // no payload
+        let result = parse_message(bytes);
+
+        assert_eq!(result.unwrap(), expected);
     }
 
     #[test]
@@ -226,7 +241,7 @@ mod tests {
         };
         let bytes: Vec<u8> = vec![
             0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x05, 0x54, 0x53, 0x54, 0x20,
-        ];
+        ]; //message length is only 8
         let result = parse_message(bytes);
 
         assert_eq!(result.err().unwrap(), expected);
@@ -242,7 +257,7 @@ mod tests {
         };
         let bytes: Vec<u8> = vec![
             0x00, 0x00, 0x00, 0x0D, 0x00, 0x00, 0x00, 0x06, 0x55, 0x53, 0x52, 0x20, 0xFF,
-        ];
+        ]; // last byte is invalid utf-8
         let result = parse_message(bytes);
 
         assert_eq!(result.err().unwrap(), expected);
