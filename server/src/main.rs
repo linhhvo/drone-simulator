@@ -90,7 +90,7 @@ fn main() -> io::Result<()> {
 
         let mut inactive_clients: HashSet<Token> = HashSet::new();
 
-        for event in events.iter() {
+        'events: for event in events.iter() {
             // new client connection
             if event.token() == listen_token {
                 let (socket, address) = match server.accept() {
@@ -131,258 +131,248 @@ fn main() -> io::Result<()> {
                     let mut message_buf: [u8; protocol::MAX_MSG_LENGTH] =
                         [0; protocol::MAX_MSG_LENGTH];
 
+                    loop {
+                        let Some(c) = clients.get_mut(&event.token()) else {
+                            break;
+                        };
+                        match c.socket().read(&mut message_buf) {
+                            Ok(0) => {
+                                // client disconnected
+                                inactive_clients.insert(event.token());
+                                continue 'events;
+                            }
+                            Ok(n) => c.add_read_bytes(&mut message_buf[..n].to_vec()), // add read bytes to client's pending buffer
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break, // no more data to read, wait for the next event
+                            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue, // retry
+                            Err(e) => {
+                                warn!("Error reading from client {}: {}", c.address(), e);
+                                inactive_clients.insert(event.token());
+                                break;
+                            }
+                        }
+                    }
                     // read the incoming message and get the client address
                     // if event token doesn't match any client, skip and continue listening
-                    let (read_result, client_address) = match clients.get_mut(&event.token()) {
-                        Some(c) => (c.socket().read(&mut message_buf), c.address()),
+                    let client_address = match clients.get_mut(&event.token()) {
+                        Some(c) => c.address(),
                         None => {
                             warn!("no client for this event token");
                             continue;
                         }
                     };
 
-                    match read_result {
-                        Ok(0) => {
-                            // client disconnected
+                    let mut byte_sequences: Vec<Vec<u8>> = Vec::new();
+
+                    if let Some(c) = clients.get_mut(&event.token()) {
+                        // if this client's pending buffer doesn't have enough bytes for full header, continue to the next event
+                        while c.pending_buffer().len() >= 12 {
+                            let msg_length =
+                                u32::from_be_bytes(c.pending_buffer()[0..4].try_into().unwrap())
+                                    as usize;
+                            debug!(msg_length);
+                            if msg_length < 12 || msg_length > protocol::MAX_MSG_LENGTH {
+                                warn!(msg_length, "invalid message length");
+                                if let Err(e) = protocol::send_err_message(
+                                    c,
+                                    None,
+                                    String::from("invalid message length"),
+                                ) {
+                                    warn!("failed to send error message to client: {:?}", e);
+                                }
+                                inactive_clients.insert(event.token());
+                                break;
+                            }
+
+                            // partial message, need more bytes
+                            if msg_length > c.pending_buffer().len() {
+                                break;
+                            }
+
+                            byte_sequences.push(c.remove_parsed_bytes(msg_length));
+                            debug!(
+                                pending_buffer = format!("{:?}", c.pending_buffer()),
+                                "after removing parsed bytes"
+                            );
+                        }
+                    }
+
+                    for sequence in byte_sequences {
+                        if inactive_clients.contains(&event.token()) {
+                            break;
+                        }
+                        // parse incoming message. if any error, send an ERR message back to client
+                        let parsed_msg = match protocol::parse_message(sequence) {
+                            Ok(m) => Some(m),
+                            Err(e) => {
+                                warn!(
+                                    "failed to parse message -- sending ERR message to client; error: {:?}",
+                                    e.err
+                                );
+                                if let Some(c) = clients.get_mut(&event.token()) {
+                                    if let Err(e) =
+                                        protocol::send_err_message(c, e.request_msg_id, e.err)
+                                    {
+                                        warn!("failed to send error message to client: {:?}", e);
+                                    }
+                                }
+                                None
+                            }
+                        };
+
+                        // if there is an error parsing message from client, disconnect
+                        if parsed_msg.is_none() {
                             inactive_clients.insert(event.token());
                             continue;
                         }
-                        Ok(n) => {
-                            let mut byte_sequences: Vec<Vec<u8>> = Vec::new();
-                            // add read bytes to client's pending buffer
-                            if let Some(c) = clients.get_mut(&event.token()) {
-                                c.add_read_bytes(&mut message_buf[..n].to_vec());
 
-                                // if this client's pending buffer doesn't have enough bytes for full header, continue to the next event
-                                while c.pending_buffer().len() >= 12 {
-                                    let msg_length = u32::from_be_bytes(
-                                        c.pending_buffer()[0..4].try_into().unwrap(),
-                                    ) as usize;
-                                    debug!(message_length = msg_length);
-                                    if msg_length > c.pending_buffer().len() || msg_length < 12 {
-                                        debug!(
-                                            header_msg_length = msg_length,
-                                            buffer_length = c.pending_buffer().len(),
-                                            "message length from header and pending buffer length don't match"
-                                        );
-                                        break;
-                                    }
-                                    byte_sequences.push(c.remove_parsed_bytes(msg_length));
-                                    debug!(
-                                        pending_buffer = format!("{:?}", c.pending_buffer()),
-                                        "after removing parsed bytes"
-                                    );
-                                }
-                            }
+                        // if request message is read successfully, continue to process the message
+                        let parsed_msg_struct = parsed_msg.unwrap();
 
-                            for sequence in byte_sequences {
-                                if inactive_clients.contains(&event.token()) {
-                                    break;
-                                }
-                                // parse incoming message. if any error, send an ERR message back to client
-                                let parsed_msg = match protocol::parse_message(sequence) {
-                                    Ok(m) => Some(m),
-                                    Err(e) => {
-                                        warn!(
-                                            "failed to parse message -- sending ERR message to client; error: {:?}",
-                                            e.err
-                                        );
-                                        if let Some(c) = clients.get_mut(&event.token()) {
-                                            if let Err(e) = protocol::send_err_message(
-                                                c,
-                                                e.request_msg_id,
-                                                e.err,
-                                            ) {
-                                                warn!(
-                                                    "failed to send error message to client: {:?}",
-                                                    e
-                                                );
-                                            }
-                                        }
-                                        None
-                                    }
-                                };
+                        info!(
+                            client = client_address.to_string(),
+                            msg_id = parsed_msg_struct.id,
+                            msg_length = parsed_msg_struct.length,
+                            msg_type = parsed_msg_struct.message_type,
+                            "received message",
+                        );
 
-                                // if there is an error parsing message from client, disconnect
-                                if parsed_msg.is_none() {
-                                    inactive_clients.insert(event.token());
-                                    continue;
-                                }
-
-                                // if request message is read successfully, continue to process the message
-                                let parsed_msg_struct = parsed_msg.unwrap();
-
-                                info!(
-                                    client = client_address.to_string(),
-                                    msg_id = parsed_msg_struct.id,
-                                    msg_length = parsed_msg_struct.length,
-                                    msg_type = parsed_msg_struct.message_type,
-                                    "received message",
-                                );
-
-                                match parsed_msg_struct.message_type.as_str() {
-                                    "TST" => {
-                                        // echo TST message
-                                        if let Some(c) = clients.get_mut(&event.token()) {
-                                            if let Err(e) =
-                                                protocol::write_message(c, parsed_msg_struct)
-                                            {
-                                                warn!("failed to echo TST message: {:?}", e);
-                                                inactive_clients.insert(event.token());
-                                            }
-                                        }
-                                    } // TST type
-                                    "USR" => {
-                                        // check if username in request USR message is available
-                                        let username_taken = clients.values().any(|c| {
-                                            c.username().as_deref()
-                                                == Some(parsed_msg_struct.payload.as_str())
-                                        });
-                                        if let Some(c) = clients.get_mut(&event.token()) {
-                                            if username_taken
-                                                || parsed_msg_struct.payload.len() == 0
-                                            {
-                                                // if username is already attached to an existing client, send an ERR message to client
-                                                if let Err(e) = protocol::send_err_message(
-                                                    c,
-                                                    Some(parsed_msg_struct.id),
-                                                    String::from(
-                                                        "username already taken or missing username payload",
-                                                    ),
-                                                ) {
-                                                    warn!(
-                                                        "failed to send error message to client: {:?}",
-                                                        e
-                                                    );
-                                                    inactive_clients.insert(event.token());
-                                                }
-                                            } else {
-                                                // if username is available, register the username
-                                                c.register_user(
-                                                    parsed_msg_struct.payload.clone(),
-                                                    String::from("general"),
-                                                );
-
-                                                // echo the message back to client
-                                                if let Err(e) =
-                                                    protocol::write_message(c, parsed_msg_struct)
-                                                {
-                                                    warn!("failed to echo USR message: {:?}", e);
-                                                    inactive_clients.insert(event.token());
-                                                }
-                                            }
-                                        }
-                                    } // USR type
-                                    "MSG" => {
-                                        // extract channel and content from payload
-                                        let parts: Vec<&str> =
-                                            parsed_msg_struct.payload.splitn(2, ' ').collect();
-                                        if parts.len() < 2 {
-                                            if let Some(c) = clients.get_mut(&event.token()) {
-                                                if let Err(e) = protocol::send_err_message(
-                                                    c,
-                                                    Some(parsed_msg_struct.id),
-                                                    String::from(
-                                                        "missing information in payload -- payload format should be <channel_name> <chat_content>",
-                                                    ),
-                                                ) {
-                                                    warn!(
-                                                        "failed to send error message to client: {:?}",
-                                                        e
-                                                    );
-                                                    inactive_clients.insert(event.token());
-                                                }
-                                            }
-                                            continue;
-                                        }
-
-                                        let channel = parts[0];
-                                        let content = parts[1];
-
-                                        let mut sender = String::new();
-                                        if let Some(c) = clients.get_mut(&event.token()) {
-                                            if let Some(u) = c.username()
-                                                && available_channels.contains(&channel)
-                                            {
-                                                sender = u;
-                                            } else {
-                                                // if sender's username is not available, send ERR message
-                                                warn!(
-                                                    "there is no username registered for this client or invalid channel"
-                                                );
-                                                if let Err(e) = protocol::send_err_message(
-                                                    c,
-                                                    Some(parsed_msg_struct.id),
-                                                    String::from(
-                                                        "no user registered for this client or invalid channel",
-                                                    ),
-                                                ) {
-                                                    warn!(
-                                                        "failed to send error message to client: {:?}",
-                                                        e
-                                                    );
-                                                    inactive_clients.insert(event.token());
-                                                }
-                                                continue;
-                                            }
-                                        };
-
-                                        // get a list of clients with non-empty username and belong to the request message's channel
-                                        let channel_users = clients.iter_mut().filter(|(_, c)| {
-                                            c.username().is_some()
-                                                && c.channels().contains(&channel.to_string())
-                                        });
-
-                                        debug!(
-                                            users = format!("{:?}", channel_users),
-                                            "broadcasting message to users"
-                                        );
-
-                                        // broadcast request chat message to all users in the channel
-                                        for (recipient_token, recipient_client) in channel_users {
-                                            let mut msg_id = None;
-                                            // if this client is the message sender, use the same message id as the request message
-                                            if recipient_client.username().unwrap() == sender {
-                                                msg_id = Some(parsed_msg_struct.id);
-                                            }
-
-                                            match protocol::build_message(
-                                                "MSG",
-                                                msg_id,
-                                                format!("{} {} {}", sender, channel, content),
-                                            ) {
-                                                Ok(m) => {
-                                                    if let Err(e) =
-                                                        protocol::write_message(recipient_client, m)
-                                                    {
-                                                        warn!(
-                                                            "failed to write MSG message: {:?}",
-                                                            e
-                                                        );
-                                                        inactive_clients.insert(*recipient_token);
-                                                    }
-                                                }
-                                                Err(e) => {
-                                                    warn!("cannot build MSG message: {}", e);
-                                                    inactive_clients.insert(*recipient_token);
-                                                }
-                                            };
-                                        }
-                                    } // MSG type
-                                    _ => {
-                                        warn!("invalid message type");
+                        match parsed_msg_struct.message_type.as_str() {
+                            "TST" => {
+                                // echo TST message
+                                if let Some(c) = clients.get_mut(&event.token()) {
+                                    if let Err(e) = protocol::write_message(c, parsed_msg_struct) {
+                                        warn!("failed to echo TST message: {:?}", e);
                                         inactive_clients.insert(event.token());
                                     }
                                 }
+                            } // TST type
+                            "USR" => {
+                                // check if username in request USR message is available
+                                let username_taken = clients.values().any(|c| {
+                                    c.username().as_deref()
+                                        == Some(parsed_msg_struct.payload.as_str())
+                                });
+                                if let Some(c) = clients.get_mut(&event.token()) {
+                                    if username_taken || parsed_msg_struct.payload.len() == 0 {
+                                        // if username is already attached to an existing client, send an ERR message to client
+                                        if let Err(e) = protocol::send_err_message(
+                                            c,
+                                            Some(parsed_msg_struct.id),
+                                            String::from(
+                                                "username already taken or missing username payload",
+                                            ),
+                                        ) {
+                                            warn!(
+                                                "failed to send error message to client: {:?}",
+                                                e
+                                            );
+                                            inactive_clients.insert(event.token());
+                                        }
+                                    } else {
+                                        // if username is available, register the username
+                                        c.register_user(
+                                            parsed_msg_struct.payload.clone(),
+                                            String::from("general"),
+                                        );
+
+                                        // echo the message back to client
+                                        if let Err(e) =
+                                            protocol::write_message(c, parsed_msg_struct)
+                                        {
+                                            warn!("failed to echo USR message: {:?}", e);
+                                            inactive_clients.insert(event.token());
+                                        }
+                                    }
+                                }
+                            } // USR type
+                            "MSG" => {
+                                // extract channel and content from payload
+                                let parts: Vec<&str> =
+                                    parsed_msg_struct.payload.splitn(2, ' ').collect();
+                                if parts.len() < 2 {
+                                    if let Some(c) = clients.get_mut(&event.token()) {
+                                        if let Err(e) = protocol::send_err_message(
+                                            c,
+                                            Some(parsed_msg_struct.id),
+                                            String::from(
+                                                "missing information in payload -- payload format should be <channel_name> <chat_content>",
+                                            ),
+                                        ) {
+                                            warn!(
+                                                "failed to send error message to client: {:?}",
+                                                e
+                                            );
+                                            inactive_clients.insert(event.token());
+                                        }
+                                    }
+                                    continue;
+                                }
+
+                                let channel = parts[0];
+                                let content = parts[1];
+
+                                let mut sender = String::new();
+                                if let Some(c) = clients.get_mut(&event.token()) {
+                                    if let Some(u) = c.username()
+                                        && available_channels.contains(&channel)
+                                    {
+                                        sender = u;
+                                    } else {
+                                        // if sender's username is not available, send ERR message
+                                        warn!("no username registered or invalid channel");
+                                        if let Err(e) = protocol::send_err_message(
+                                            c,
+                                            Some(parsed_msg_struct.id),
+                                            String::from("no user registered or invalid channel"),
+                                        ) {
+                                            warn!(
+                                                "failed to send error message to client: {:?}",
+                                                e
+                                            );
+                                            inactive_clients.insert(event.token());
+                                        }
+                                        continue;
+                                    }
+                                };
+
+                                // get a list of clients with non-empty username and belong to the request message's channel
+                                let channel_users = clients.iter_mut().filter(|(_, c)| {
+                                    c.username().is_some()
+                                        && c.channels().contains(&channel.to_string())
+                                });
+
+                                // broadcast request chat message to all users in the channel
+                                for (recipient_token, recipient_client) in channel_users {
+                                    let mut msg_id = None;
+                                    // if this client is the message sender, use the same message id as the request message
+                                    if recipient_client.username().unwrap() == sender {
+                                        msg_id = Some(parsed_msg_struct.id);
+                                    }
+
+                                    match protocol::build_message(
+                                        "MSG",
+                                        msg_id,
+                                        format!("{} {} {}", sender, channel, content),
+                                    ) {
+                                        Ok(m) => {
+                                            if let Err(e) =
+                                                protocol::write_message(recipient_client, m)
+                                            {
+                                                warn!("failed to write MSG message: {:?}", e);
+                                                inactive_clients.insert(*recipient_token);
+                                            }
+                                        }
+                                        Err(e) => {
+                                            warn!("cannot build MSG message: {}", e);
+                                            inactive_clients.insert(*recipient_token);
+                                        }
+                                    };
+                                }
+                            } // MSG type
+                            _ => {
+                                warn!("invalid message type");
+                                inactive_clients.insert(event.token());
                             }
-                        }
-                        Err(e) => {
-                            warn!(
-                                "Error reading from client {}: {}",
-                                client_address.to_string(),
-                                e
-                            );
-                            inactive_clients.insert(event.token());
                         }
                     }
                 }

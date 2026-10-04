@@ -60,12 +60,15 @@ pub fn build_message(
 /// Decode each component to corresponding readable types then returns a TcpMessage instance.
 pub fn parse_message(msg_buf: Vec<u8>) -> Result<ProtocolMessage, MsgReadError> {
     let readn = msg_buf.len();
+    if readn < 12 {
+        return Err(MsgReadError {
+            request_msg_id: None,
+            err: String::from("invalid message length"),
+        });
+    }
+
     let length = u32::from_be_bytes(msg_buf[0..4].try_into().unwrap()) as usize;
-    if length != readn || length < 12 || length > MAX_MSG_LENGTH {
-        debug!(
-            "read bytes size: {} -- max allowed msg length: {}",
-            readn, MAX_MSG_LENGTH
-        );
+    if length != readn {
         return Err(MsgReadError {
             request_msg_id: None,
             err: String::from("invalid message length"),
