@@ -12,7 +12,7 @@ pub struct ProtocolMessage {
     pub payload: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct MsgReadError {
     pub request_msg_id: Option<u32>,
     pub err: String,
@@ -59,12 +59,12 @@ pub fn build_message(
 
 /// Deconstruct bytes buffer to message header components and validate content: length, ID, message type, payload.
 /// Decode each component to corresponding readable types then returns a TcpMessage instance.
-pub fn read_message(readn: usize, msg_buf: Vec<u8>) -> Result<ProtocolMessage, MsgReadError> {
-    let length = u32::from_be_bytes(msg_buf[0..4].try_into().unwrap()) as usize;
-    if readn != length || readn < 12 || readn > MAX_MSG_LENGTH {
+pub fn parse_message(msg_buf: Vec<u8>) -> Result<ProtocolMessage, MsgReadError> {
+    let readn = msg_buf.len();
+    if readn < 12 || readn > MAX_MSG_LENGTH {
         debug!(
-            "read bytes size: {} -- length from message header: {} -- max allowed msg length: {}",
-            readn, length, MAX_MSG_LENGTH
+            "read bytes size: {} -- max allowed msg length: {}",
+            readn, MAX_MSG_LENGTH
         );
         return Err(MsgReadError {
             request_msg_id: None,
@@ -72,6 +72,7 @@ pub fn read_message(readn: usize, msg_buf: Vec<u8>) -> Result<ProtocolMessage, M
         });
     }
 
+    let length = u32::from_be_bytes(msg_buf[0..4].try_into().unwrap()) as usize;
     let id = u32::from_be_bytes(msg_buf[4..8].try_into().unwrap());
 
     let msg_type = match str::from_utf8(&msg_buf[8..11]) {
@@ -160,7 +161,6 @@ mod tests {
     #[test]
     fn build_msg_invalid() {
         let result = build_message("CAT", Some(1), String::from("test"));
-        assert!(result.is_err());
         assert_eq!(result.err().unwrap(), "invalid message type");
     }
 
@@ -168,18 +168,17 @@ mod tests {
     fn read_tst_msg_valid() {
         let msg = ProtocolMessage {
             length: 16,
-            id: 1,
+            id: 2,
             message_type: String::from("TST"),
             payload: String::from("test"),
         };
         let expected: Vec<u8> = vec![
-            0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x01, 0x54, 0x53, 0x54, 0x20, 0x74, 0x65,
+            0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x02, 0x54, 0x53, 0x54, 0x20, 0x74, 0x65,
             0x73, 0x74,
         ];
 
-        let result = read_message(expected.len(), expected);
+        let result = parse_message(expected);
 
-        assert!(result.is_ok());
         assert_eq!(result.unwrap(), msg);
     }
 
@@ -187,18 +186,17 @@ mod tests {
     fn read_usr_msg_valid() {
         let msg = ProtocolMessage {
             length: 18,
-            id: 2,
+            id: 3,
             message_type: String::from("USR"),
             payload: String::from("cookie"),
         };
         let expected: Vec<u8> = vec![
-            0x00, 0x00, 0x00, 0x12, 0x00, 0x00, 0x00, 0x02, 0x55, 0x53, 0x52, 0x20, 0x63, 0x6F,
+            0x00, 0x00, 0x00, 0x12, 0x00, 0x00, 0x00, 0x03, 0x55, 0x53, 0x52, 0x20, 0x63, 0x6F,
             0x6F, 0x6B, 0x69, 0x65,
         ];
 
-        let result = read_message(expected.len(), expected);
+        let result = parse_message(expected);
 
-        assert!(result.is_ok());
         assert_eq!(result.unwrap(), msg);
     }
 
@@ -206,18 +204,47 @@ mod tests {
     fn read_chat_msg_valid() {
         let msg = ProtocolMessage {
             length: 22,
-            id: 3,
+            id: 4,
             message_type: String::from("MSG"),
             payload: String::from("general hi"),
         };
         let expected: Vec<u8> = vec![
-            0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00, 0x03, 0x4D, 0x53, 0x47, 0x20, 0x67, 0x65,
+            0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00, 0x04, 0x4D, 0x53, 0x47, 0x20, 0x67, 0x65,
             0x6E, 0x65, 0x72, 0x61, 0x6C, 0x20, 0x68, 0x69,
         ];
 
-        let result = read_message(expected.len(), expected);
+        let result = parse_message(expected);
 
-        assert!(result.is_ok());
         assert_eq!(result.unwrap(), msg);
+    }
+
+    #[test]
+    fn read_msg_invalid_length() {
+        let expected = MsgReadError {
+            request_msg_id: None,
+            err: String::from("invalid message length"),
+        };
+        let bytes: Vec<u8> = vec![
+            0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x05, 0x54, 0x53, 0x54, 0x20,
+        ];
+        let result = parse_message(bytes);
+
+        assert_eq!(result.err().unwrap(), expected);
+    }
+
+    #[test]
+    fn read_msg_invalid_payload() {
+        let expected = MsgReadError {
+            request_msg_id: Some(6),
+            err: String::from(format!(
+                "cannot convert payload bytes to string: invalid utf-8 sequence of 1 bytes from index 0",
+            )),
+        };
+        let bytes: Vec<u8> = vec![
+            0x00, 0x00, 0x00, 0x0D, 0x00, 0x00, 0x00, 0x06, 0x55, 0x53, 0x52, 0x20, 0xFF,
+        ];
+        let result = parse_message(bytes);
+
+        assert_eq!(result.err().unwrap(), expected);
     }
 }
