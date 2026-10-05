@@ -9,7 +9,6 @@ pub struct Client {
     username: Option<String>,
     channels: Vec<String>,
     pending_buffer: Vec<u8>,
-    active: bool,
 }
 
 impl Client {
@@ -20,7 +19,6 @@ impl Client {
             username: None,
             channels: Vec::new(),
             pending_buffer: Vec::new(),
-            active: true,
         }
     }
 
@@ -59,13 +57,5 @@ impl Client {
     pub fn register_user(&mut self, username: String, channel: String) {
         self.username = Some(username);
         self.channels.push(channel);
-    }
-
-    pub fn active(&self) -> bool {
-        self.active
-    }
-
-    pub fn should_disconnect(&mut self) {
-        self.active = false
     }
 }

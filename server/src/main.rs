@@ -161,7 +161,7 @@ fn main() -> io::Result<()> {
                         }
                     };
 
-                    let mut byte_sequences: Vec<Vec<u8>> = Vec::new();
+                    let mut complete_messages: Vec<Vec<u8>> = Vec::new();
 
                     if let Some(c) = clients.get_mut(&event.token()) {
                         // if this client's pending buffer doesn't have enough bytes for full header, continue to the next event
@@ -188,7 +188,7 @@ fn main() -> io::Result<()> {
                                 break;
                             }
 
-                            byte_sequences.push(c.remove_parsed_bytes(msg_length));
+                            complete_messages.push(c.remove_parsed_bytes(msg_length));
                             debug!(
                                 pending_buffer = format!("{:?}", c.pending_buffer()),
                                 "after removing parsed bytes"
@@ -196,7 +196,7 @@ fn main() -> io::Result<()> {
                         }
                     }
 
-                    for sequence in byte_sequences {
+                    for sequence in complete_messages {
                         if inactive_clients.contains(&event.token()) {
                             break;
                         }
@@ -343,15 +343,9 @@ fn main() -> io::Result<()> {
 
                                 // broadcast request chat message to all users in the channel
                                 for (recipient_token, recipient_client) in channel_users {
-                                    let mut msg_id = None;
-                                    // if this client is the message sender, use the same message id as the request message
-                                    if recipient_client.username().unwrap() == sender {
-                                        msg_id = Some(parsed_msg_struct.id);
-                                    }
-
                                     match protocol::build_message(
                                         "MSG",
-                                        msg_id,
+                                        None,
                                         format!("{} {} {}", sender, channel, content),
                                     ) {
                                         Ok(m) => {

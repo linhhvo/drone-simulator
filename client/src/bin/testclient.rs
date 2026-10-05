@@ -3,7 +3,10 @@ use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 use std::io::{self, Error};
+use std::ptr::read;
 use std::str::from_utf8;
+use std::thread::sleep;
+use std::time::Duration;
 use std::{
     io::{Read, Write},
     net::TcpStream,
@@ -45,7 +48,19 @@ impl ProtocolMessage {
 
 fn parse_message(socket: &mut TcpStream) -> io::Result<ProtocolMessage> {
     let mut len_buf = [0u8; 4];
-    socket.read_exact(&mut len_buf)?;
+    socket.read_exact(&mut len_buf).map_err(|e| {
+        if matches!(
+            e.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ) {
+            Error::new(
+                io::ErrorKind::TimedOut,
+                "timed out waiting for the server's reply",
+            )
+        } else {
+            e
+        }
+    })?;
     let len = u32::from_be_bytes(len_buf) as usize;
     if !(12..=MAX_MSG_LENGTH).contains(&len) {
         return Err(Error::new(
@@ -69,6 +84,27 @@ fn parse_message(socket: &mut TcpStream) -> io::Result<ProtocolMessage> {
     })
 }
 
+/// Assert that no reply is waiting, without consuming any bytes.
+fn assert_no_reply(socket: &mut TcpStream) -> io::Result<()> {
+    let old = socket.read_timeout()?;
+    socket.set_read_timeout(Some(Duration::from_millis(200)))?;
+    let mut b = [0u8; 1];
+    let result = socket.peek(&mut b);
+    socket.set_read_timeout(old)?;
+    match result {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            info!("no response after first half");
+            Ok(())
+        }
+        other => panic!("expected no reply yet, got {other:?}"),
+    }
+}
+
 fn main() -> io::Result<()> {
     // set up tracing for logging
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
@@ -82,13 +118,7 @@ fn main() -> io::Result<()> {
     let address = format!("{}:{}", args.address, args.port);
     let username = args.username;
 
-    let mut socket = match TcpStream::connect(&address) {
-        Ok(socket) => socket,
-        Err(e) => {
-            error!("failed to connect to server");
-            return Err(e);
-        }
-    };
+    let mut socket = TcpStream::connect(&address)?;
 
     println!("\n---- Testing valid sequences ----\n");
 
@@ -114,20 +144,12 @@ fn main() -> io::Result<()> {
     ];
 
     for expected in valid_messages {
-        let write_result = socket.write_all(&expected.to_bytes());
-        assert!(
-            write_result.is_ok(),
-            "failed to write message: {:?}",
-            expected
-        );
-
+        socket.write_all(&expected.to_bytes())?;
         info!("write message {:?}", expected);
 
-        let read_response = parse_message(&mut socket);
-        assert!(read_response.is_ok());
-        assert_eq!(read_response.unwrap(), expected);
-
-        info!("received response {:?}", expected);
+        let response = parse_message(&mut socket)?;
+        assert_eq!(response, expected);
+        info!("received response {:?}", response);
     }
 
     let valid_chat_msg = ProtocolMessage {
@@ -143,33 +165,39 @@ fn main() -> io::Result<()> {
         payload: format!("{} general hello chat", username),
     };
 
-    let write_result = socket.write_all(&valid_chat_msg.to_bytes());
-    assert!(
-        write_result.is_ok(),
-        "failed to write message: {:?}",
-        valid_chat_msg
-    );
-
+    socket.write_all(&valid_chat_msg.to_bytes())?;
     info!("write message {:?}", valid_chat_msg);
 
-    let read_response = parse_message(&mut socket);
-    assert!(read_response.is_ok());
-    // assert_eq!(read_response.unwrap(), expected);
+    let response = parse_message(&mut socket)?;
+    assert_eq!(response.length, expected.length);
+    assert_eq!(response.message_type, expected.message_type);
+    assert_eq!(response.payload, expected.payload);
+    info!("received response {:?}", response);
 
-    info!("received response {:?}", expected);
+    // test sending partial messages
+    println!("\n---- Testing partial messages ----\n");
+
+    let bytes = valid_chat_msg.to_bytes();
+    socket.write_all(&bytes[..15])?;
+    sleep(Duration::from_millis(50));
+    info!("write first half of the message");
+    assert_no_reply(&mut socket)?;
+    socket.write_all(&bytes[15..])?;
+    info!("write second half of the message");
+
+    let response = parse_message(&mut socket)?;
+    assert_eq!(response.length, expected.length);
+    assert_eq!(response.message_type, expected.message_type);
+    assert_eq!(response.payload, expected.payload);
+    info!("received response {:?}", response);
 
     drop(socket);
 
+    // test with invalid messages that should respond with ERR message
     println!("\n---- Testing invalid sequences ----\n");
 
-    // test with invalid messages that should respond with ERR message
-    socket = match TcpStream::connect(&address) {
-        Ok(socket) => socket,
-        Err(e) => {
-            error!("failed to connect to server");
-            return Err(e);
-        }
-    };
+    socket = TcpStream::connect(&address)?;
+
     let invalid_messages: Vec<ProtocolMessage> = vec![
         // send MSG before register user
         ProtocolMessage {
@@ -195,60 +223,67 @@ fn main() -> io::Result<()> {
     ];
 
     for sequence in invalid_messages {
-        let write_result = socket.write_all(&sequence.to_bytes());
+        socket.write_all(&sequence.to_bytes())?;
         info!("write message {:?}", sequence);
-        assert!(
-            write_result.is_ok(),
-            "failed to write message: {:?}",
-            sequence
-        );
 
-        let m = parse_message(&mut socket)?;
-        info!("received response {:?}", m);
-        // assert_eq!(m.message_type, "ERR");
-        // assert_eq!(m.id, sequence.id);
+        let response = parse_message(&mut socket)?;
+        info!("received response {:?}", response);
+        assert_eq!(response.message_type, "ERR");
+        assert_eq!(response.id, sequence.id);
     }
 
     drop(socket);
 
+    // test with invalid messages that should drop the connection
     println!("\n---- Testing sequences that server should drop connection ----\n");
 
-    // test with invalid messages that should respond with ERR message
-    socket = match TcpStream::connect(&address) {
-        Ok(socket) => socket,
-        Err(e) => {
-            error!("failed to connect to server");
-            return Err(e);
-        }
-    };
+    socket = TcpStream::connect(&address)?;
 
-    let error_message = ProtocolMessage {
+    let invalid_len_message = ProtocolMessage {
         length: 2,
         id: 9,
         message_type: "TST".to_string(),
         payload: "test".to_string(),
     };
 
-    let write_result = socket.write_all(&error_message.to_bytes());
-    info!("write message {:?}", error_message);
-    assert!(
-        write_result.is_ok(),
-        "failed to write message: {:?}",
-        error_message
-    );
+    socket.write_all(&invalid_len_message.to_bytes())?;
+    info!("write message {:?}", invalid_len_message);
 
-    let m = parse_message(&mut socket)?;
-    info!("received response {:?}", m);
+    let response = parse_message(&mut socket)?;
+    info!("received response {:?}", response);
     // assert_eq!(m.message_type, "ERR");
 
     let mut buf = [0u8; 16];
     match socket.read(&mut buf) {
-        Ok(0) => {}
-        Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+        Ok(0) => info!("server closed the connection"),
+        Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {
+            info!("server closed the connection")
+        }
         other => panic!("expected the server to close the connection, got {other:?}"),
     }
 
-    info!("server closed the connection");
+    socket = TcpStream::connect(&address)?;
+
+    let invalid_type_message = ProtocolMessage {
+        length: 16,
+        id: 10,
+        message_type: "CAT".to_string(),
+        payload: "test".to_string(),
+    };
+
+    socket.write_all(&invalid_type_message.to_bytes())?;
+    info!("write message {:?}", invalid_type_message);
+
+    let response = parse_message(&mut socket)?;
+    info!("received response {:?}", response);
+
+    match socket.read(&mut buf) {
+        Ok(0) => info!("server closed the connection"),
+        Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {
+            info!("server closed the connection")
+        }
+        other => panic!("expected the server to close the connection, got {other:?}"),
+    }
 
     println!("\n----All test passed----");
     Ok(())

@@ -38,7 +38,7 @@ pub fn build_message(
     msg_payload: String,
 ) -> Result<ProtocolMessage, String> {
     let length = 12 + msg_payload.len();
-    let id = msg_id.unwrap_or_else(|| stdrandom::random_u32());
+    let id = msg_id.unwrap_or_else(stdrandom::random_u32);
 
     if !VALID_MSG_TYPES.contains(&format!("{} ", msg_type).as_str()) {
         debug!(
@@ -167,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn read_tst_msg_valid() {
+    fn parse_tst_msg_valid() {
         let expected = ProtocolMessage {
             length: 16,
             id: 2,
@@ -185,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn read_usr_msg_valid() {
+    fn parse_usr_msg_valid() {
         let expected = ProtocolMessage {
             length: 18,
             id: 3,
@@ -203,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn read_chat_msg_valid() {
+    fn parse_chat_msg_valid() {
         let expected = ProtocolMessage {
             length: 22,
             id: 4,
@@ -221,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn read_msg_empty_payload() {
+    fn parse_msg_empty_payload() {
         let expected = ProtocolMessage {
             length: 12,
             id: 7,
@@ -237,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn read_msg_invalid_length() {
+    fn parse_msg_invalid_length() {
         let expected = MsgReadError {
             request_msg_id: None,
             err: String::from("invalid message length"),
@@ -251,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn read_msg_invalid_payload() {
+    fn parse_msg_invalid_payload() {
         let expected = MsgReadError {
             request_msg_id: Some(6),
             err: String::from(format!(
