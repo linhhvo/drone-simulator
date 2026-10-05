@@ -10,9 +10,9 @@ use mio::{Events, Interest, Poll, Token};
 use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-use server::client::Client;
 use server::protocol;
 use server::tokenmanager::TokenManager;
+use server::{client::Client, metric::Metric};
 
 fn main() -> io::Result<()> {
     // set up tracing for logging
@@ -23,10 +23,13 @@ fn main() -> io::Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
+    let mut metrics = Metric::new();
+
     let args: Vec<String> = env::args().collect();
     if args.len() != 2 {
         error!("Invalid command arguments. Requires argument: <port>");
         info!("shutting down...");
+        metrics.add_error_event();
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid command",
@@ -40,6 +43,7 @@ fn main() -> io::Result<()> {
         Err(e) => {
             error!("failed to parse socket address");
             info!("shutting down...");
+            metrics.add_error_event();
             return Err(io::Error::new(io::ErrorKind::InvalidInput, e));
         }
     };
@@ -49,6 +53,7 @@ fn main() -> io::Result<()> {
         Err(e) => {
             error!("failed to bind to address {address}");
             info!("shutting down...");
+            metrics.add_error_event();
             return Err(e);
         }
     };
@@ -60,6 +65,7 @@ fn main() -> io::Result<()> {
         Err(e) => {
             error!("failed to create Poll instance: {:?}", e);
             info!("shutting down...");
+            metrics.add_error_event();
             return Err(e);
         }
     };
@@ -75,16 +81,18 @@ fn main() -> io::Result<()> {
             e
         );
         info!("shutting down...");
+        metrics.add_error_event();
         return Err(e);
     }
 
     let mut clients: HashMap<Token, Client> = HashMap::new();
-    let mut available_channels = vec!["general"];
+    let available_channels = vec!["general"];
 
     loop {
         if let Err(e) = poll.poll(&mut events, None) {
             error!("failed to poll: {:?}", e);
             info!("shutting down...");
+            metrics.add_error_event();
             return Err(e);
         }
 
@@ -102,10 +110,12 @@ fn main() -> io::Result<()> {
                     Err(e) => {
                         error!("failed to accept connection from client: {:?}", e);
                         info!("shutting down...");
+                        metrics.add_error_event();
                         return Err(e);
                     }
                 };
 
+                metrics.add_connection();
                 info!("Accepting connection from {}", address.to_string());
 
                 // generate token to attach to client
@@ -118,6 +128,7 @@ fn main() -> io::Result<()> {
                     Interest::READABLE | Interest::WRITABLE,
                 ) {
                     warn!("failed to register client socket to Poll instance: {:?}", e);
+                    metrics.add_error_event();
                     continue;
                 }
 
@@ -147,6 +158,7 @@ fn main() -> io::Result<()> {
                             Err(e) => {
                                 warn!("Error reading from client {}: {}", c.address(), e);
                                 inactive_clients.insert(event.token());
+                                metrics.add_error_event();
                                 break;
                             }
                         }
@@ -157,6 +169,7 @@ fn main() -> io::Result<()> {
                         Some(c) => c.address(),
                         None => {
                             warn!("no client for this event token");
+                            metrics.add_error_event();
                             continue;
                         }
                     };
@@ -172,11 +185,13 @@ fn main() -> io::Result<()> {
                             debug!(msg_length);
                             if msg_length < 12 || msg_length > protocol::MAX_MSG_LENGTH {
                                 warn!(msg_length, "invalid message length");
+                                metrics.add_error_event();
                                 if let Err(e) = protocol::send_err_message(
                                     c,
                                     None,
                                     String::from("invalid message length"),
                                 ) {
+                                    metrics.add_error_event();
                                     warn!("failed to send error message to client: {:?}", e);
                                 }
                                 inactive_clients.insert(event.token());
@@ -189,6 +204,7 @@ fn main() -> io::Result<()> {
                             }
 
                             complete_messages.push(c.remove_parsed_bytes(msg_length));
+                            metrics.add_message();
                             debug!(
                                 pending_buffer = format!("{:?}", c.pending_buffer()),
                                 "after removing parsed bytes"
@@ -208,11 +224,13 @@ fn main() -> io::Result<()> {
                                     "failed to parse message -- sending ERR message to client; error: {:?}",
                                     e.err
                                 );
+                                metrics.add_error_event();
                                 if let Some(c) = clients.get_mut(&event.token()) {
                                     if let Err(e) =
                                         protocol::send_err_message(c, e.request_msg_id, e.err)
                                     {
                                         warn!("failed to send error message to client: {:?}", e);
+                                        metrics.add_error_event();
                                     }
                                 }
                                 None
@@ -242,10 +260,33 @@ fn main() -> io::Result<()> {
                                 if let Some(c) = clients.get_mut(&event.token()) {
                                     if let Err(e) = protocol::write_message(c, parsed_msg_struct) {
                                         warn!("failed to echo TST message: {:?}", e);
+                                        metrics.add_error_event();
                                         inactive_clients.insert(event.token());
                                     }
                                 }
                             } // TST type
+                            "MET" => {
+                                if let Some(c) = clients.get_mut(&event.token()) {
+                                    match protocol::build_message(
+                                        "MET",
+                                        Some(parsed_msg_struct.id),
+                                        metrics.to_string()?,
+                                    ) {
+                                        Ok(m) => {
+                                            if let Err(e) = protocol::write_message(c, m) {
+                                                warn!("failed to write MET message: {:?}", e);
+                                                metrics.add_error_event();
+                                                inactive_clients.insert(event.token());
+                                            }
+                                        }
+                                        Err(e) => {
+                                            warn!("cannot build MET message: {}", e);
+                                            metrics.add_error_event();
+                                            inactive_clients.insert(event.token());
+                                        }
+                                    };
+                                }
+                            } // MET type
                             "USR" => {
                                 // check if username in request USR message is available
                                 let username_taken = clients.values().any(|c| {
@@ -254,6 +295,8 @@ fn main() -> io::Result<()> {
                                 });
                                 if let Some(c) = clients.get_mut(&event.token()) {
                                     if username_taken || parsed_msg_struct.payload.len() == 0 {
+                                        metrics.add_error_event();
+                                        warn!("username already taken or missing username payload");
                                         // if username is already attached to an existing client, send an ERR message to client
                                         if let Err(e) = protocol::send_err_message(
                                             c,
@@ -266,6 +309,7 @@ fn main() -> io::Result<()> {
                                                 "failed to send error message to client: {:?}",
                                                 e
                                             );
+                                            metrics.add_error_event();
                                             inactive_clients.insert(event.token());
                                         }
                                     } else {
@@ -280,6 +324,7 @@ fn main() -> io::Result<()> {
                                             protocol::write_message(c, parsed_msg_struct)
                                         {
                                             warn!("failed to echo USR message: {:?}", e);
+                                            metrics.add_error_event();
                                             inactive_clients.insert(event.token());
                                         }
                                     }
@@ -290,6 +335,10 @@ fn main() -> io::Result<()> {
                                 let parts: Vec<&str> =
                                     parsed_msg_struct.payload.splitn(2, ' ').collect();
                                 if parts.len() < 2 {
+                                    metrics.add_error_event();
+                                    warn!(
+                                        "missing information in payload -- payload format should be <channel_name> <chat_content>"
+                                    );
                                     if let Some(c) = clients.get_mut(&event.token()) {
                                         if let Err(e) = protocol::send_err_message(
                                             c,
@@ -302,6 +351,7 @@ fn main() -> io::Result<()> {
                                                 "failed to send error message to client: {:?}",
                                                 e
                                             );
+                                            metrics.add_error_event();
                                             inactive_clients.insert(event.token());
                                         }
                                     }
@@ -320,6 +370,7 @@ fn main() -> io::Result<()> {
                                     } else {
                                         // if sender's username is not available, send ERR message
                                         warn!("no username registered or invalid channel");
+                                        metrics.add_error_event();
                                         if let Err(e) = protocol::send_err_message(
                                             c,
                                             Some(parsed_msg_struct.id),
@@ -329,6 +380,7 @@ fn main() -> io::Result<()> {
                                                 "failed to send error message to client: {:?}",
                                                 e
                                             );
+                                            metrics.add_error_event();
                                             inactive_clients.insert(event.token());
                                         }
                                         continue;
@@ -345,7 +397,7 @@ fn main() -> io::Result<()> {
                                 for (recipient_token, recipient_client) in channel_users {
                                     match protocol::build_message(
                                         "MSG",
-                                        None,
+                                        Some(recipient_client.msg_id()),
                                         format!("{} {} {}", sender, channel, content),
                                     ) {
                                         Ok(m) => {
@@ -353,11 +405,13 @@ fn main() -> io::Result<()> {
                                                 protocol::write_message(recipient_client, m)
                                             {
                                                 warn!("failed to write MSG message: {:?}", e);
+                                                metrics.add_error_event();
                                                 inactive_clients.insert(*recipient_token);
                                             }
                                         }
                                         Err(e) => {
                                             warn!("cannot build MSG message: {}", e);
+                                            metrics.add_error_event();
                                             inactive_clients.insert(*recipient_token);
                                         }
                                     };
@@ -365,6 +419,7 @@ fn main() -> io::Result<()> {
                             } // MSG type
                             _ => {
                                 warn!("invalid message type");
+                                metrics.add_error_event();
                                 inactive_clients.insert(event.token());
                             }
                         }
@@ -377,6 +432,7 @@ fn main() -> io::Result<()> {
             if let Some(mut c) = clients.remove(&token) {
                 tokenmanager.free_token(token);
                 if let Err(e) = poll.registry().deregister(c.socket()) {
+                    metrics.add_error_event();
                     warn!("failed to deregister client socket: {:?}", e);
                 }
                 info!("Disconnected from {}", c.address());

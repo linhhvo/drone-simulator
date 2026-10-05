@@ -9,6 +9,7 @@ pub struct Client {
     username: Option<String>,
     channels: Vec<String>,
     pending_buffer: Vec<u8>,
+    message_id: u32,
 }
 
 impl Client {
@@ -19,6 +20,7 @@ impl Client {
             username: None,
             channels: Vec::new(),
             pending_buffer: Vec::new(),
+            message_id: 0,
         }
     }
 
@@ -42,6 +44,10 @@ impl Client {
         self.pending_buffer.clone()
     }
 
+    pub fn msg_id(&self) -> u32 {
+        self.message_id
+    }
+
     pub fn add_read_bytes(&mut self, read_buf: &mut Vec<u8>) {
         debug!(
             bytes = format!("{:?}", read_buf),
@@ -57,5 +63,9 @@ impl Client {
     pub fn register_user(&mut self, username: String, channel: String) {
         self.username = Some(username);
         self.channels.push(channel);
+    }
+
+    pub fn increment_msg_id(&mut self) {
+        self.message_id += 1
     }
 }

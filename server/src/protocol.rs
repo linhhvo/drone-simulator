@@ -18,7 +18,7 @@ pub struct MsgReadError {
     pub err: String,
 }
 
-const VALID_MSG_TYPES: [&str; 4] = ["TST ", "USR ", "ERR ", "MSG "];
+const VALID_MSG_TYPES: [&str; 5] = ["TST ", "USR ", "ERR ", "MSG ", "MET "];
 pub const MAX_MSG_LENGTH: usize = 4096;
 
 impl ProtocolMessage {

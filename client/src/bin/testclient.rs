@@ -174,6 +174,20 @@ fn main() -> io::Result<()> {
     assert_eq!(response.payload, expected.payload);
     info!("received response {:?}", response);
 
+    println!("\n---- Testing MET message ----\n");
+    let met_msg = ProtocolMessage {
+        length: 12,
+        id: 5,
+        message_type: "MET".to_string(),
+        payload: "".to_string(),
+    };
+
+    socket.write_all(&met_msg.to_bytes())?;
+    info!("write message {:?}", met_msg);
+
+    let response = parse_message(&mut socket)?;
+    info!("received response {:?}", response);
+
     // test sending partial messages
     println!("\n---- Testing partial messages ----\n");
 
