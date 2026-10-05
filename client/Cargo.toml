@@ -6,3 +6,6 @@ edition = "2024"
 [dependencies]
 stdrandom = "0"
 mio = {version = "1", features = ["net", "os-poll", "os-ext"]}
+clap = {version = "4", features=["derive"]}
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
