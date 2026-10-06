@@ -9,7 +9,7 @@ fn main() -> io::Result<()> {
     let mut pronet_socket = TcpStream::connect(format!("{pronet_url}:80"))?;
 
     let body = String::from(
-        "{\"name\":\"Oscar\",\"git-repo\":\"git@version.aalto.fi:vol1/c7260-project.git\",\"ports\": \"5141\", \"protocol\": \"base-2\"}\r\n",
+        "{\"name\":\"Oscar\",\"git-repo\":\"git@version.aalto.fi:vol1/c7260-project.git\",\"ports\": \"5141\", \"protocol\": \"base-3\"}\r\n",
     );
     println!("{body}");
 

@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     env,
-    io::{self, Read},
+    io::{self, IsTerminal, Read},
 };
 
 use mio::net::TcpListener;
@@ -16,11 +16,12 @@ use server::{client::Client, metric::Metric};
 
 fn main() -> io::Result<()> {
     // set up tracing for logging
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("debug"));
 
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
         .init();
 
     let mut metrics = Metric::new();
@@ -407,7 +408,9 @@ fn main() -> io::Result<()> {
                                                 warn!("failed to write MSG message: {:?}", e);
                                                 metrics.add_error_event();
                                                 inactive_clients.insert(*recipient_token);
+                                                continue;
                                             }
+                                            recipient_client.increment_msg_id();
                                         }
                                         Err(e) => {
                                             warn!("cannot build MSG message: {}", e);
