@@ -1,31 +1,29 @@
-use mio::net::TcpStream;
-use std::net::SocketAddr;
-use tracing::debug;
+use crate::protocol::ProtocolMessage;
+use std::{io::Result, net::SocketAddr};
+use tokio::sync::mpsc;
 
 #[derive(Debug)]
 pub struct Client {
-    socket: TcpStream,
+    tx: mpsc::Sender<ProtocolMessage>,
     address: SocketAddr,
     username: Option<String>,
     channels: Vec<String>,
-    pending_buffer: Vec<u8>,
     message_id: u32,
 }
 
 impl Client {
-    pub fn new(socket: TcpStream, address: SocketAddr) -> Client {
+    pub fn new(tx: mpsc::Sender<ProtocolMessage>, address: SocketAddr) -> Client {
         Client {
-            socket,
+            tx,
             address,
             username: None,
             channels: Vec::new(),
-            pending_buffer: Vec::new(),
             message_id: 0,
         }
     }
 
-    pub fn socket(&mut self) -> &mut TcpStream {
-        &mut self.socket
+    pub fn tx(&self) -> mpsc::Sender<ProtocolMessage> {
+        self.tx.clone()
     }
 
     pub fn address(&self) -> SocketAddr {
@@ -40,32 +38,23 @@ impl Client {
         self.channels.clone()
     }
 
-    pub fn pending_buffer(&self) -> Vec<u8> {
-        self.pending_buffer.clone()
-    }
-
-    pub fn msg_id(&self) -> u32 {
-        self.message_id
-    }
-
-    pub fn add_read_bytes(&mut self, read_buf: &mut Vec<u8>) {
-        debug!(
-            bytes = format!("{:?}", read_buf),
-            "adding read buffer to client's pending buffer"
-        );
-        self.pending_buffer.append(read_buf);
-    }
-
-    pub fn remove_parsed_bytes(&mut self, n: usize) -> Vec<u8> {
-        self.pending_buffer.drain(..n).collect()
-    }
-
-    pub fn register_user(&mut self, username: String, channel: String) {
+    pub fn register_user(&mut self, username: String, channel: String) -> Result<()> {
         self.username = Some(username);
         self.channels.push(channel);
+        Ok(())
     }
 
-    pub fn increment_msg_id(&mut self) {
-        self.message_id += 1
+    pub fn next_msg_id(&mut self) -> u32 {
+        let id = self.message_id;
+        self.message_id = self.message_id.wrapping_add(1);
+        id
+    }
+
+    pub fn is_registered(&self) -> bool {
+        self.username.is_some()
+    }
+
+    pub fn in_channel(&self, channel: &str) -> bool {
+        self.channels.iter().any(|c| c == channel)
     }
 }
