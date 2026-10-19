@@ -1,8 +1,4 @@
-use std::io::Write;
-
 use tracing::debug;
-
-use crate::client::Client;
 
 #[derive(Debug, PartialEq)]
 pub struct ProtocolMessage {
@@ -58,23 +54,7 @@ pub fn build_message(
 
 /// Deconstruct bytes buffer to message header components and validate content: length, ID, message type, payload.
 /// Decode each component to corresponding readable types then returns a TcpMessage instance.
-pub fn parse_message(msg_buf: Vec<u8>) -> Result<ProtocolMessage, MsgReadError> {
-    let readn = msg_buf.len();
-    if readn < 12 {
-        return Err(MsgReadError {
-            request_msg_id: None,
-            err: String::from("invalid message length"),
-        });
-    }
-
-    let length = u32::from_be_bytes(msg_buf[0..4].try_into().unwrap()) as usize;
-    if length != readn {
-        return Err(MsgReadError {
-            request_msg_id: None,
-            err: String::from("invalid message length"),
-        });
-    }
-
+pub fn parse_message(length: usize, msg_buf: Vec<u8>) -> Result<ProtocolMessage, MsgReadError> {
     let id = u32::from_be_bytes(msg_buf[4..8].try_into().unwrap());
 
     let msg_type = match str::from_utf8(&msg_buf[8..12]) {
@@ -119,31 +99,6 @@ pub fn parse_message(msg_buf: Vec<u8>) -> Result<ProtocolMessage, MsgReadError> 
     });
 }
 
-pub fn write_message(client: &mut Client, msg: ProtocolMessage) -> Result<(), String> {
-    debug!(
-        client = client.address().to_string(),
-        msg_id = msg.id,
-        msg_length = msg.length,
-        msg_type = msg.message_type,
-        "writing message",
-    );
-    return client
-        .socket()
-        .write_all(&msg.to_bytes())
-        .map_err(|e| e.to_string());
-}
-
-/// Build ERR-type message and write to client stream.
-/// Returns Ok() if write is successful. Returns Err() if either build or write operation fails.
-pub fn send_err_message(
-    client: &mut Client,
-    msg_id: Option<u32>,
-    payload: String,
-) -> Result<(), String> {
-    let m = build_message("ERR", msg_id, payload)?;
-    return write_message(client, m);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,7 +134,7 @@ mod tests {
             0x73, 0x74,
         ];
 
-        let result = parse_message(bytes);
+        let result = parse_message(expected.length, bytes);
 
         assert_eq!(result.unwrap(), expected);
     }
@@ -197,7 +152,7 @@ mod tests {
             0x6F, 0x6B, 0x69, 0x65,
         ];
 
-        let result = parse_message(bytes);
+        let result = parse_message(expected.length, bytes);
 
         assert_eq!(result.unwrap(), expected);
     }
@@ -215,7 +170,7 @@ mod tests {
             0x6E, 0x65, 0x72, 0x61, 0x6C, 0x20, 0x68, 0x69,
         ];
 
-        let result = parse_message(bytes);
+        let result = parse_message(expected.length, bytes);
 
         assert_eq!(result.unwrap(), expected);
     }
@@ -231,23 +186,9 @@ mod tests {
         let bytes: Vec<u8> = vec![
             0x00, 0x00, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x07, 0x54, 0x53, 0x54, 0x20,
         ]; // no payload
-        let result = parse_message(bytes);
+        let result = parse_message(expected.length, bytes);
 
         assert_eq!(result.unwrap(), expected);
-    }
-
-    #[test]
-    fn parse_msg_invalid_length() {
-        let expected = MsgReadError {
-            request_msg_id: None,
-            err: String::from("invalid message length"),
-        };
-        let bytes: Vec<u8> = vec![
-            0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x05, 0x54, 0x53, 0x54, 0x20,
-        ]; //message length is only 8
-        let result = parse_message(bytes);
-
-        assert_eq!(result.err().unwrap(), expected);
     }
 
     #[test]
@@ -261,7 +202,7 @@ mod tests {
         let bytes: Vec<u8> = vec![
             0x00, 0x00, 0x00, 0x0D, 0x00, 0x00, 0x00, 0x06, 0x55, 0x53, 0x52, 0x20, 0xFF,
         ]; // last byte is invalid utf-8
-        let result = parse_message(bytes);
+        let result = parse_message(13, bytes);
 
         assert_eq!(result.err().unwrap(), expected);
     }
