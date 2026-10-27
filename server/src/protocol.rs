@@ -1,4 +1,13 @@
-use tracing::debug;
+use std::{io, net::SocketAddr};
+
+use tokio::{
+    io::AsyncReadExt,
+    net::tcp::OwnedReadHalf,
+    time::{Instant, timeout_at},
+};
+use tracing::{debug, info, warn};
+
+use crate::shared_state::SharedState;
 
 #[derive(Debug, PartialEq)]
 pub struct ProtocolMessage {
@@ -97,6 +106,48 @@ pub fn parse_message(length: usize, msg_buf: Vec<u8>) -> Result<ProtocolMessage,
         message_type: String::from(msg_type.trim()),
         payload: String::from(payload),
     });
+}
+
+/// Reads exactly `buf.len()` bytes, giving up at `deadline` if one is given.
+/// Returns false when the connection should be dropped, after logging and counting why.
+/// `mid_frame` says whether part of a message has already arrived.
+pub async fn read_part(
+    read_half: &mut OwnedReadHalf,
+    buf: &mut [u8],
+    deadline: Option<Instant>,
+    mid_frame: bool,
+    state: &SharedState,
+    address: SocketAddr,
+) -> bool {
+    let result = match deadline {
+        Some(d) => match timeout_at(d, read_half.read_exact(buf)).await {
+            Ok(r) => r,
+            Err(_) => {
+                warn!("timed out waiting for the rest of a message from {address}");
+                state.metrics.lock().unwrap().add_error_event();
+                return false;
+            }
+        },
+        None => read_half.read_exact(buf).await,
+    };
+
+    match result {
+        Ok(_) => true,
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && !mid_frame => {
+            info!("Client {address} disconnected");
+            false
+        }
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+            warn!("Client {address} disconnected in the middle of a message");
+            state.metrics.lock().unwrap().add_error_event();
+            false
+        }
+        Err(e) => {
+            warn!("Error reading from client {address}: {e:?}");
+            state.metrics.lock().unwrap().add_error_event();
+            false
+        }
+    }
 }
 
 #[cfg(test)]
