@@ -52,7 +52,6 @@ where
 
     loop {
         let mut msg_buf = vec![0u8; MAX_MSG_LENGTH];
-        debug!("reading message...");
 
         // Wait for the first byte of the next message. An idle client is fine: no timeout here.
         if !read_part(
@@ -163,6 +162,7 @@ where
                 let metrics_json = state.metrics.lock().unwrap().to_string().unwrap();
                 match build_message("MET", Some(parsed_msg.id), metrics_json) {
                     Ok(m) => {
+                        debug!(m.payload);
                         if let Err(e) = tx.send(m).await {
                             warn!("failed to send MET message: {:?}", e);
                             break;

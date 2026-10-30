@@ -1,7 +1,10 @@
 use std::{
     io::{self, Error, ErrorKind::NotFound, Read, Write},
     net::TcpStream,
+    sync::Arc,
 };
+
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, pki_types::ServerName};
 
 fn main() -> io::Result<()> {
     dotenvy::dotenv().ok();
@@ -15,30 +18,42 @@ fn main() -> io::Result<()> {
     };
     let pronet_url = String::from("pronets1.dice.aalto.fi");
 
-    let mut pronet_socket = TcpStream::connect(format!("{pronet_url}:443"))?;
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+
+    let server_name = ServerName::try_from(pronet_url.clone())
+        .map_err(|e| Error::new(io::ErrorKind::InvalidInput, e))?;
+    let conn = ClientConnection::new(Arc::new(config), server_name).map_err(Error::other)?;
+
+    let tcp = TcpStream::connect(format!("{pronet_url}:443"))?;
+    let mut socket = StreamOwned::new(conn, tcp);
 
     let body = String::from(
-        "{\"secure\":true,\"git-repo\":\"git@version.aalto.fi:vol1/c7260-project.git\",\"ports\": \"5141\", \"protocol\": \"base-3\"}\r\n",
+        "{\"secure\":true,\"git-repo\":\"git@version.aalto.fi:vol1/c7260-project.git\",\"ports\": \"5141\", \"protocol\": \"base-3\"}",
     );
-    println!("{body}");
-
     let length = body.len();
 
-    let pronet_request = format!(
+    let request = format!(
         "POST /run-docker-secure HTTP/1.1\r\n\
         Host: {pronet_url}\r\n\
-        Authorization: Bearer {jwt}
+        Authorization: Bearer {jwt}\r\n\
         Content-Type: application/json\r\n\
         Content-Length: {length}\r\n\
         Connection: close\r\n\r\n\
         {body}"
     );
+    socket.write_all(request.as_bytes())?;
 
-    pronet_socket.write_all(pronet_request.as_bytes())?;
-
-    let mut pronet_res = String::new();
-    pronet_socket.read_to_string(&mut pronet_res)?;
-    println!("{pronet_res}");
+    let mut res = Vec::new();
+    match socket.read_to_end(&mut res) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {}
+        Err(e) => return Err(e),
+    }
+    println!("{}", String::from_utf8_lossy(&res));
 
     Ok(())
 }

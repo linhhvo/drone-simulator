@@ -52,6 +52,10 @@ pub fn build_message(
         return Err(String::from("invalid message type"));
     };
 
+    if msg_type == "ERR" {
+        debug!(msg_type, msg_id, msg_payload);
+    }
+
     return Ok(ProtocolMessage {
         length,
         id,
