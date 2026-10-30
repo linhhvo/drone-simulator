@@ -5,7 +5,12 @@ use std::{
     time::Duration,
 };
 
-use tokio::{io::AsyncWriteExt, net::TcpStream, sync::mpsc, task, time::Instant};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
+    sync::mpsc,
+    task,
+    time::Instant,
+};
 
 use tracing::{debug, info, warn};
 
@@ -16,17 +21,20 @@ use crate::{
     shared_state::SharedState,
 };
 
-pub async fn client_task(
+pub async fn client_task<S>(
     client_id: u64,
     state: Arc<SharedState>,
-    socket: TcpStream,
+    socket: S,
     address: SocketAddr,
-) -> io::Result<()> {
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
     let (tx, mut rx) = mpsc::channel::<ProtocolMessage>(64);
     let client = Client::new(tx.clone(), address);
     state.clients.lock().unwrap().insert(client_id, client);
 
-    let (mut read_half, mut write_half) = socket.into_split();
+    let (mut read_half, mut write_half) = tokio::io::split(socket);
 
     let state_for_writer = Arc::clone(&state);
     // separate task for writing message to client
@@ -38,6 +46,8 @@ pub async fn client_task(
                 break;
             }
         }
+        // Send TLS close_notify and close the write side once there is nothing left to send.
+        let _ = write_half.shutdown().await;
     });
 
     loop {

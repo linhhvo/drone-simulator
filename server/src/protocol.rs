@@ -1,8 +1,7 @@
 use std::{io, net::SocketAddr};
 
 use tokio::{
-    io::AsyncReadExt,
-    net::tcp::OwnedReadHalf,
+    io::{AsyncRead, AsyncReadExt},
     time::{Instant, timeout_at},
 };
 use tracing::{debug, info, warn};
@@ -111,8 +110,8 @@ pub fn parse_message(length: usize, msg_buf: Vec<u8>) -> Result<ProtocolMessage,
 /// Reads exactly `buf.len()` bytes, giving up at `deadline` if one is given.
 /// Returns false when the connection should be dropped, after logging and counting why.
 /// `mid_frame` says whether part of a message has already arrived.
-pub async fn read_part(
-    read_half: &mut OwnedReadHalf,
+pub async fn read_part<R: AsyncRead + Unpin>(
+    read_half: &mut R,
     buf: &mut [u8],
     deadline: Option<Instant>,
     mid_frame: bool,
