@@ -1,199 +1,276 @@
 use std::{
-    env,
-    io::{self, Read, Write},
-    net::TcpStream as StdTcpStream,
+    error::Error,
+    io,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+    time::Duration,
 };
 
-use std::os::fd::AsRawFd;
+use clap::Parser;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::TcpStream,
+    time::timeout,
+};
+use tokio_rustls::{
+    TlsConnector,
+    rustls::{
+        ClientConfig, RootCertStore,
+        crypto::ring,
+        pki_types::{CertificateDer, ServerName, pem::PemObject},
+    },
+};
 
-use mio::net::TcpStream as MioTcpStream;
-use mio::unix::SourceFd;
-use mio::{Events, Interest, Poll, Token};
+const DEFAULT_ADDR: &str = "localhost:2000";
+const DEFAULT_CERT_PATH: &str = "./cert/local_rootCA.crt";
 
-const SERVER: Token = Token(0);
-const STDIN: Token = Token(1);
+const HEADER_LENGTH: usize = 12;
+const MAX_MSG_LENGTH: usize = 4096;
+const VALID_MSG_TYPES: [&str; 5] = ["TST", "USR", "ERR", "MSG", "MET"];
 
-fn build_message(msg_type: String, msg_payload: String) -> Vec<u8> {
-    let channel = String::from("general ");
-    let mut length = 12 + msg_payload.len();
-    if msg_type == "MSG" {
-        length = length + channel.len();
-    }
-    let id = stdrandom::random_u32();
-
-    let mut message: Vec<u8> = Vec::new();
-
-    message.extend(&(length as u32).to_be_bytes());
-    message.extend(&id.to_be_bytes());
-    message.extend(String::from(msg_type.to_uppercase() + " ").as_bytes());
-    if msg_type == "MSG" {
-        message.extend(channel.as_bytes());
-    }
-    message.extend(msg_payload.trim().as_bytes());
-
-    return message;
+struct ServerMessage {
+    id: u32,
+    message_type: String,
+    payload: String,
 }
 
-fn main() -> io::Result<()> {
-    let args: Vec<String> = env::args().collect();
-    if args.len() != 2 {
-        eprintln!("Invalid command arguments. Requires arguments: <host>:<port>");
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid command",
+#[derive(Parser)]
+#[command(version)]
+struct Args {
+    #[arg(value_name = "HOST:PORT", default_value = DEFAULT_ADDR)]
+    addr: String,
+    #[arg(short, long, value_name = "PATH", default_value = DEFAULT_CERT_PATH)]
+    cert: PathBuf,
+}
+
+/// Load the PEM root CA certificate(s) at `path` into a trust store.
+fn load_root_store(path: &Path) -> Result<RootCertStore, String> {
+    let certs = CertificateDer::pem_file_iter(path)
+        .map_err(|e| format!("cannot read root CA file {}: {e}", path.display()))?;
+
+    let mut roots = RootCertStore::empty();
+    for cert in certs {
+        let cert = cert.map_err(|e| format!("invalid PEM in {}: {e}", path.display()))?;
+        roots
+            .add(cert)
+            .map_err(|e| format!("invalid root CA certificate in {}: {e}", path.display()))?;
+    }
+
+    if roots.is_empty() {
+        return Err(format!("no certificates found in {}", path.display()));
+    }
+    Ok(roots)
+}
+
+/// Host part of `<host>:<port>`, used as the TLS server name
+fn host_of(addr: &str) -> Result<&str, String> {
+    let (host, _port) = addr
+        .rsplit_once(':')
+        .ok_or_else(|| format!("invalid address '{addr}', expected <host>:<port>"))?;
+    Ok(host.trim_start_matches('[').trim_end_matches(']'))
+}
+
+fn build_message(line: &str) -> Result<Vec<u8>, String> {
+    let (msg_type, payload) = match line.split_once(char::is_whitespace) {
+        Some((t, p)) => (t, p.trim()),
+        None => (line, ""),
+    };
+    let msg_type = msg_type.to_uppercase();
+
+    if !VALID_MSG_TYPES.contains(&msg_type.as_str()) {
+        return Err(format!(
+            "unknown message type '{msg_type}'. Valid types: {}",
+            VALID_MSG_TYPES.join(", ")
         ));
     }
 
-    let mut std_socket = StdTcpStream::connect(&args[1])?;
-
-    // send TST message to ping the server
-    let tst_message = build_message(String::from("TST"), String::from("test connection"));
-    if let Err(e) = std_socket.write_all(&tst_message) {
-        eprintln!("Error writing TST message to server: {}", e);
-        return Err(e);
-    };
-    let mut res_buf: [u8; 160] = [0; 160];
-    match std_socket.read(&mut res_buf) {
-        Ok(n) => {
-            if res_buf[..n] == tst_message {
-                println!("Test connection successfully!");
-            } else {
-                return Err(io::Error::new(
-                    io::ErrorKind::ConnectionRefused,
-                    "failed to received echoed TST message",
-                ));
-            }
-        }
-        Err(e) => {
-            eprintln!("Failed to read echoed TST message from server: {}", e);
-            return Err(e);
-        }
-    };
-
-    // send USR message to register user with server
-    let mut username = String::new();
-    println!("Registering user...");
-
-    loop {
-        println!("\nEnter username:");
-        match io::stdin().read_line(&mut username) {
-            Ok(n) => {
-                if n > 0 && username.trim().len() > 0 {
-                    break;
-                } else {
-                    username.clear();
-                    continue;
-                }
-            }
-            Err(e) => {
-                username.clear();
-                eprintln!("Failed to read input: {e}\nTry again.")
-            }
-        };
+    let length = HEADER_LENGTH + payload.len();
+    if length > MAX_MSG_LENGTH {
+        return Err(format!(
+            "message too long ({length} bytes, max {MAX_MSG_LENGTH})"
+        ));
     }
 
-    let usr_message = build_message(String::from("USR"), username);
+    let id = stdrandom::random_u32();
 
-    if let Err(e) = std_socket.write_all(&usr_message) {
-        eprintln!("Error writing USR message to server: {}", e);
-        return Err(e);
-    };
-    match std_socket.read(&mut res_buf) {
-        Ok(n) if n < 12 => {
-            return Err(io::Error::new(
-                io::ErrorKind::ConnectionRefused,
-                "failed to read echoed USR message: Invalid message length",
-            ));
+    let mut message: Vec<u8> = Vec::with_capacity(length);
+    message.extend_from_slice(&(length as u32).to_be_bytes());
+    message.extend_from_slice(&id.to_be_bytes());
+    message.extend_from_slice(msg_type.as_bytes());
+    message.push(b' ');
+    message.extend_from_slice(payload.as_bytes());
+    Ok(message)
+}
+
+/// Read one complete frame from the server.
+/// Returns `Ok(None)` if the server closed the connection between messages.
+async fn read_message<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Option<ServerMessage>> {
+    let mut len_buf = [0u8; 4];
+
+    // First byte: end-of-stream here means the server closed the connection.
+    // A server that drops the socket without a TLS close_notify shows up as
+    // UnexpectedEof; between messages that is still just a disconnect.
+    match reader.read(&mut len_buf[..1]).await {
+        Ok(0) => return Ok(None),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    reader.read_exact(&mut len_buf[1..]).await?;
+
+    let length = u32::from_be_bytes(len_buf) as usize;
+    if !(HEADER_LENGTH..=MAX_MSG_LENGTH).contains(&length) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("server sent invalid message length: {length}"),
+        ));
+    }
+
+    // Rest of the frame: id (4) + type (4) + payload.
+    let mut body = vec![0u8; length - 4];
+    reader.read_exact(&mut body).await?;
+
+    let id = u32::from_be_bytes(body[0..4].try_into().unwrap());
+    let message_type = String::from_utf8_lossy(&body[4..8]).trim().to_string();
+    let payload = String::from_utf8_lossy(&body[8..]).trim().to_string();
+
+    Ok(Some(ServerMessage {
+        id,
+        message_type,
+        payload,
+    }))
+}
+
+fn log_message(msg: &ServerMessage) {
+    match msg.message_type.as_str() {
+        "ERR" => eprintln!("[ERR  id={}] {}", msg.id, msg.payload),
+        "MSG" => {
+            // payload format: <username> <channel> <content>
+            let mut parts = msg.payload.splitn(3, ' ');
+            let username = parts.next().unwrap_or("?");
+            let channel = parts.next().unwrap_or("?");
+            let content = parts.next().unwrap_or("");
+            println!("({username} - {channel}) {content}");
         }
-        Ok(n) => {
-            let message_type = str::from_utf8(res_buf[8..11].try_into().unwrap()).unwrap();
-            let payload = str::from_utf8(res_buf[12..n].try_into().unwrap()).unwrap();
+        "USR" => println!("[USR  id={}] registered as '{}'", msg.id, msg.payload),
+        "MET" => println!("[MET  id={}] {}", msg.id, msg.payload),
+        "TST" => println!("[TST  id={}] echo: {}", msg.id, msg.payload),
+        other => println!("[{other} id={}] {}", msg.id, msg.payload),
+    }
+}
 
-            if res_buf[..n] == usr_message {
-                println!("User registration successfully!\n");
-            } else if message_type == "ERR" {
-                return Err(io::Error::new(io::ErrorKind::ConnectionRefused, payload));
-            }
-        }
-        Err(e) => {
-            eprintln!("Failed to read echoed message from server: {}", e);
-            return Err(e);
-        }
-    };
+/// Logs every message from the server until it disconnects (`Ok`) or the connection fails (`Err`).
+async fn read_loop<R: AsyncRead + Unpin>(mut reader: R) -> io::Result<()> {
+    while let Some(msg) = read_message(&mut reader).await? {
+        log_message(&msg);
+    }
+    Ok(())
+}
 
-    // convert standard socket to non-blocking socket
-    std_socket.set_nonblocking(true)?;
-    let mut socket = MioTcpStream::from_std(std_socket);
+async fn run(args: Args) -> Result<(), Box<dyn Error>> {
+    // Trust only the given root CA, and verify the server's certificate against it.
+    let roots = load_root_store(&args.cert)?;
+    let tls_config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let connector = TlsConnector::from(Arc::new(tls_config));
 
-    let mut poll = Poll::new()?;
-    let mut events = Events::with_capacity(128);
+    let host = host_of(&args.addr)?;
+    let server_name = ServerName::try_from(host.to_string())
+        .map_err(|e| format!("invalid server name '{host}': {e}"))?;
 
-    poll.registry()
-        .register(&mut socket, SERVER, Interest::READABLE | Interest::WRITABLE)?;
+    let tcp = TcpStream::connect(&args.addr)
+        .await
+        .map_err(|e| format!("Failed to connect to {}: {e}", args.addr))?;
+    let tls = connector
+        .connect(server_name, tcp)
+        .await
+        .map_err(|e| format!("TLS handshake with {} failed: {e}", args.addr))?;
+    println!(
+        "Connected to {} over TLS (root CA: {})",
+        args.addr,
+        args.cert.display()
+    );
 
-    // register stdin for events
-    let stdin = io::stdin();
-    let stdin_fd = stdin.as_raw_fd();
-    let mut stdin_source = SourceFd(&stdin_fd);
-    poll.registry()
-        .register(&mut stdin_source, STDIN, Interest::READABLE)?;
+    let (read_half, mut write_half) = tokio::io::split(tls);
+    let mut reader = tokio::spawn(read_loop(read_half));
 
-    let mut input = String::new();
-    println!("Type message to send... Type 'q' to quit.");
+    println!("Enter protocol messages as: <TYPE> [payload]");
+    println!("  TST <text>            echo test");
+    println!("  USR <username>        register a username");
+    println!("  MSG <channel> <text>  send a chat message (e.g. MSG general hello)");
+    println!("  MET                   request server metrics");
+    println!("Press Ctrl+C or Ctrl+D to disconnect.\n");
 
-    loop {
-        poll.poll(&mut events, None)?;
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
 
-        // send and receive MSG messages
-        for event in events.iter() {
-            match event.token() {
-                STDIN => {
-                    input.clear();
-                    io::stdin().read_line(&mut input)?;
-
-                    if input.trim().len() > 0 {
-                        let msg_message = build_message(String::from("MSG"), input.clone());
-
-                        if let Err(e) = socket.write_all(&msg_message) {
-                            eprintln!("Error writing MSG message to server: {}", e);
-                            return Err(e);
+    let reason = loop {
+        tokio::select! {
+            line = lines.next_line() => match line {
+                Ok(Some(line)) => {
+                    let line = line.trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    match build_message(line) {
+                        Ok(bytes) => {
+                            if let Err(e) = write_half.write_all(&bytes).await {
+                                return Err(format!("Error writing message to server: {e}").into());
+                            }
                         }
+                        Err(e) => eprintln!("Not sent: {e}"),
                     }
                 }
-                SERVER => {
-                    if event.is_readable() {
-                        match socket.read(&mut res_buf) {
-                            Ok(n) if n < 12 => {
-                                return Err(io::Error::new(
-                                    io::ErrorKind::ConnectionRefused,
-                                    "failed to read MSG message: Invalid message length",
-                                ));
-                            }
-                            Ok(n) => {
-                                let message_type =
-                                    str::from_utf8(res_buf[8..11].try_into().unwrap()).unwrap();
-                                let payload =
-                                    str::from_utf8(res_buf[12..n].try_into().unwrap()).unwrap();
-
-                                if message_type == "ERR" {
-                                    eprintln!("{payload}");
-                                } else {
-                                    let parts: Vec<&str> = payload.splitn(3, ' ').collect();
-                                    let username = String::from(parts[0]);
-                                    let channel = String::from(parts[1]);
-                                    let content = String::from(parts[2]);
-                                    println!("({username} - {channel}) {content}")
-                                }
-                            }
-                            Err(e) => {
-                                eprintln!("Failed to read echoed message from server: {}", e);
-                                return Err(e);
-                            }
-                        };
+                Ok(None) => break "stdin closed",
+                Err(e) => return Err(format!("Failed to read input: {e}").into()),
+            },
+            res = &mut reader => {
+                return match res {
+                    Ok(Ok(())) => {
+                        println!("Server closed the connection.");
+                        Ok(())
                     }
-                }
-                _ => unreachable!(),
+                    Ok(Err(e)) => Err(format!("Connection lost: {e}").into()),
+                    Err(e) => Err(format!("Reader task failed: {e}").into()),
+                };
             }
+            _ = &mut ctrl_c => break "interrupted",
         }
+    };
+
+    // User quit: send TLS close_notify and close our write side, then give the
+    // server a moment to finish and hang up so any last responses get printed.
+    println!("Disconnecting ({reason})...");
+    let _ = write_half.shutdown().await;
+    if timeout(Duration::from_secs(2), &mut reader).await.is_err() {
+        reader.abort();
     }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    // Exits with usage/help output on invalid arguments, before any runtime is built.
+    let args = Args::parse();
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("failed to build tokio runtime");
+
+    let code = match runtime.block_on(run(args)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    };
+
+    // tokio's stdin is a blocking read that can't be cancelled; don't let
+    // runtime shutdown wait for the user to press Enter.
+    runtime.shutdown_background();
+    code
 }

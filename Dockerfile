@@ -25,4 +25,4 @@ COPY --from=builder /usr/src/oscar-server/target/release/server ./server
 EXPOSE 5141
 
 # Set the command to run the server when the container starts.
-CMD ["./server", "5141"]
+CMD ["./server", "5141", "--cert", "/run/tls/server.crt", "--key", "/run/tls/server.key"]
