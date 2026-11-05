@@ -1,4 +1,5 @@
 use tokio::sync::mpsc;
+use tracing::warn;
 
 use crate::{protocol::ProtocolMessage, shared_state::SharedState};
 
@@ -7,20 +8,23 @@ pub fn check_username(
     state: &SharedState,
     client_id: u64,
     payload: String,
-) -> core::result::Result<(), String> {
+) -> core::result::Result<(), &'static str> {
     let mut clients = state.clients.lock().unwrap();
     let username_taken = clients
         .values()
         .any(|c| c.username().as_deref() == Some(payload.as_str()));
     if username_taken {
-        return Err(String::from("username already taken"));
+        return Err("username already taken");
     }
 
     clients
         .get_mut(&client_id)
         .ok_or("client not found")?
         .register_user(payload.clone(), String::from("general"))
-        .map_err(|e| format!("failed to register user: {:?}", e))
+        .map_err(|e| {
+            warn!("failed to register user: {:?}", e);
+            "failed to register user"
+        })
 }
 
 /// Gets all clients that are in the channel to broadcast message.
@@ -29,14 +33,14 @@ pub fn get_broadcast_recipients(
     state: &SharedState,
     client_id: u64,
     channel: &str,
-) -> core::result::Result<(String, Vec<(u64, mpsc::Sender<ProtocolMessage>, u32)>), String> {
+) -> core::result::Result<(String, Vec<(u64, mpsc::Sender<ProtocolMessage>, u32)>), &'static str> {
     if !state
         .available_channels
         .lock()
         .unwrap()
         .contains(&channel.to_string())
     {
-        return Err(String::from("invalid channel"));
+        return Err("invalid channel");
     }
 
     let mut clients = state.clients.lock().unwrap();
