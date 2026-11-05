@@ -81,7 +81,7 @@ where
         let msg_len = u32::from_be_bytes(msg_buf[..4].try_into().unwrap()) as usize;
         debug!(msg_len);
         // If length is outside of bound [12, protocol::MAX_MSG_LENGTH], write ERR message to client
-        if msg_len < 12 || msg_len > MAX_MSG_LENGTH {
+        if !(12..=MAX_MSG_LENGTH).contains(&msg_len) {
             warn!(msg_len, "invalid message length");
             state.metrics.lock().unwrap().add_error_event();
 

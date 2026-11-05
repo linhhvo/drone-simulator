@@ -32,7 +32,7 @@ impl ProtocolMessage {
         msg_bytes.extend(self.id.to_be_bytes());
         msg_bytes.extend(format!("{} ", self.message_type).as_bytes());
         msg_bytes.extend(self.payload.as_bytes());
-        return msg_bytes;
+        msg_bytes
     }
 }
 
@@ -56,12 +56,12 @@ pub fn build_message(
         debug!(msg_type, msg_id, msg_payload);
     }
 
-    return Ok(ProtocolMessage {
+    Ok(ProtocolMessage {
         length,
         id,
         message_type: msg_type.to_uppercase(),
         payload: msg_payload,
-    });
+    })
 }
 
 /// Deconstruct bytes buffer to message header components and validate content: length, ID, message type, payload.
@@ -75,10 +75,7 @@ pub fn parse_message(length: usize, msg_buf: Vec<u8>) -> Result<ProtocolMessage,
             debug!("message type bytes: {:?}", &msg_buf[8..12]);
             return Err(MsgReadError {
                 request_msg_id: Some(id),
-                err: String::from(format!(
-                    "cannot convert message type bytes to string: {}",
-                    e
-                )),
+                err: format!("cannot convert message type bytes to string: {}", e),
             });
         }
     };
@@ -103,12 +100,12 @@ pub fn parse_message(length: usize, msg_buf: Vec<u8>) -> Result<ProtocolMessage,
         }
     };
 
-    return Ok(ProtocolMessage {
+    Ok(ProtocolMessage {
         length,
         id,
         message_type: String::from(msg_type.trim()),
         payload: String::from(payload),
-    });
+    })
 }
 
 /// Reads exactly `buf.len()` bytes, giving up at `deadline` if one is given.

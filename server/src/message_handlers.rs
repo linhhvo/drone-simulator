@@ -70,7 +70,7 @@ pub async fn handle_usr(
     tx: &Sender<ProtocolMessage>,
     client_id: u64,
 ) -> Result<(), String> {
-    if parsed_msg.payload.len() == 0 {
+    if parsed_msg.payload.is_empty() {
         state.metrics.lock().unwrap().add_error_event();
         if let Err(e) = send_err(tx, Some(parsed_msg.id), "missing username payload", state).await {
             return Err(e.to_string());
@@ -78,7 +78,7 @@ pub async fn handle_usr(
         return Ok(());
     }
 
-    let result = check_username(&state, client_id, parsed_msg.payload.clone());
+    let result = check_username(state, client_id, parsed_msg.payload.clone());
 
     match result {
         Ok(()) => {
@@ -90,9 +90,7 @@ pub async fn handle_usr(
         Err(e) => {
             state.metrics.lock().unwrap().add_error_event();
 
-            send_err(tx, Some(parsed_msg.id), &e.to_string(), state)
-                .await
-                .ok();
+            send_err(tx, Some(parsed_msg.id), e, state).await.ok();
             return Err(e.to_string());
         }
     }
@@ -122,13 +120,12 @@ pub async fn handle_msg(
     let channel = parts[0];
     let content = parts[1];
 
-    let result = get_broadcast_recipients(&state, client_id, channel);
-    if result.is_err() {
-        let err_msg = result.unwrap_err();
+    let result = get_broadcast_recipients(state, client_id, channel);
+    if let Err(e) = result {
         state.metrics.lock().unwrap().add_error_event();
-        send_err(tx, Some(parsed_msg.id), err_msg, state).await.ok();
+        send_err(tx, Some(parsed_msg.id), e, state).await.ok();
         // return Ok(());
-        return Err(err_msg.to_string());
+        return Err(e.to_string());
     }
 
     let (sender, recipients) = result.unwrap();
