@@ -1,6 +1,8 @@
 pub mod client;
 pub mod client_task;
+pub mod drone;
 pub mod helper;
+pub mod map;
 pub mod message_handlers;
 pub mod metric;
 pub mod protocol;

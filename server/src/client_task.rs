@@ -1,4 +1,10 @@
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    error::Error,
+    io::{self, ErrorKind::BrokenPipe},
+    net::SocketAddr,
+    sync::Arc,
+    time::Duration,
+};
 
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
@@ -11,8 +17,9 @@ use tracing::{debug, info, warn};
 
 use crate::{
     client::Client,
-    message_handlers::{handle_met, handle_msg, handle_tst, handle_usr, send_err},
-    protocol::{MAX_MSG_LENGTH, ProtocolMessage, parse_message, read_part},
+    map::initialize_map,
+    message_handlers::{handle_met, handle_msg, handle_tst, handle_usr},
+    protocol::{MAX_MSG_LENGTH, ProtocolMessage, parse_message, read_part, send_msg},
     shared_state::SharedState,
 };
 
@@ -44,6 +51,14 @@ where
         // Send TLS close_notify and close the write side once there is nothing left to send.
         let _ = write_half.shutdown().await;
     });
+
+    // send map info to client upon connection
+    if initialize_map(&tx, &state).await.is_err() {
+        state.metrics.lock().unwrap().add_error_event();
+        state.clients.lock().unwrap().remove(&client_id);
+        info!("Removed client {} from state", address);
+        return Ok(());
+    }
 
     loop {
         let mut msg_buf = vec![0u8; MAX_MSG_LENGTH];
@@ -86,7 +101,7 @@ where
             state.metrics.lock().unwrap().add_error_event();
 
             // ignore Err sent from send_err because this branch is breaking out of the read loop anyway
-            send_err(&tx, None, "invalid message length", &state)
+            send_msg("ERR", &tx, None, "invalid message length", &state)
                 .await
                 .ok();
             break;
@@ -115,7 +130,7 @@ where
                 warn!("failed to parse message: {:?}", e.err);
                 state.metrics.lock().unwrap().add_error_event();
 
-                send_err(&tx, e.request_msg_id, e.err.as_str(), &state)
+                send_msg("ERR", &tx, e.request_msg_id, e.err.as_str(), &state)
                     .await
                     .ok();
                 break;

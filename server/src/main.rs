@@ -25,6 +25,9 @@ const DEFAULT_CERT_PATH: &str = "./cert/server.crt";
 const DEFAULT_KEY_PATH: &str = "./cert/server.key";
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
+const MAP_HEIGHT: &str = "100";
+const MAP_WIDTH: &str = "100";
+
 #[derive(Parser)]
 #[command(version)]
 struct Args {
@@ -34,6 +37,10 @@ struct Args {
     cert: PathBuf,
     #[arg(long, value_name = "PATH", default_value = DEFAULT_KEY_PATH)]
     key: PathBuf,
+    #[arg(long, default_value= MAP_HEIGHT)]
+    map_height: u32,
+    #[arg(long, default_value=MAP_WIDTH)]
+    map_width: u32,
 }
 
 /// Load the PEM certificate chain and private key and build a TLS acceptor from them.
@@ -88,7 +95,7 @@ async fn main() -> Result<()> {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
 
-    let shared_state = Arc::new(SharedState::new());
+    let shared_state = Arc::new(SharedState::new(args.map_height, args.map_width));
 
     debug!("server starting...");
 

@@ -1,34 +1,11 @@
 use tokio::sync::mpsc::{self, Sender};
-use tracing::{debug, warn};
+use tracing::warn;
 
 use crate::{
     helper::{check_username, get_broadcast_recipients},
-    protocol::{ProtocolMessage, build_message},
+    protocol::{ProtocolMessage, build_message, send_msg},
     shared_state::SharedState,
 };
-
-/// Build error message and send to client
-pub async fn send_err(
-    tx: &Sender<ProtocolMessage>,
-    id: Option<u32>,
-    msg: &str,
-    state: &SharedState,
-) -> Result<(), &'static str> {
-    match build_message("ERR", id, msg.to_string()) {
-        Ok(m) => {
-            if let Err(e) = tx.send(m).await {
-                warn!("failed to send error message: {:?}", e);
-                return Err("failed to send error message");
-            }
-        }
-        Err(e) => {
-            warn!("failed to build error message: {:?}", e);
-            state.metrics.lock().unwrap().add_error_event();
-            return Err("failed to build error message");
-        }
-    }
-    Ok(())
-}
 
 pub async fn handle_tst(
     tx: &Sender<ProtocolMessage>,
@@ -47,20 +24,9 @@ pub async fn handle_met(
     tx: &Sender<ProtocolMessage>,
 ) -> Result<(), String> {
     let metrics_json = state.metrics.lock().unwrap().to_string().unwrap();
-    match build_message("MET", Some(parsed_msg.id), metrics_json) {
-        Ok(m) => {
-            debug!(m.payload);
-            if let Err(e) = tx.send(m).await {
-                warn!("failed to send MET message: {:?}", e);
-                return Err(e.to_string());
-            }
-        }
-        Err(e) => {
-            warn!("failed to build MET message: {:?}", e);
-            state.metrics.lock().unwrap().add_error_event();
-            return Err(e);
-        }
-    };
+    if let Err(e) = send_msg("MET", tx, Some(parsed_msg.id), metrics_json.as_str(), state).await {
+        return Err(e.to_string());
+    }
     Ok(())
 }
 
@@ -72,7 +38,15 @@ pub async fn handle_usr(
 ) -> Result<(), String> {
     if parsed_msg.payload.is_empty() {
         state.metrics.lock().unwrap().add_error_event();
-        if let Err(e) = send_err(tx, Some(parsed_msg.id), "missing username payload", state).await {
+        if let Err(e) = send_msg(
+            "ERR",
+            tx,
+            Some(parsed_msg.id),
+            "missing username payload",
+            state,
+        )
+        .await
+        {
             return Err(e.to_string());
         }
         return Ok(());
@@ -89,8 +63,9 @@ pub async fn handle_usr(
         }
         Err(e) => {
             state.metrics.lock().unwrap().add_error_event();
-
-            send_err(tx, Some(parsed_msg.id), e, state).await.ok();
+            send_msg("ERR", tx, Some(parsed_msg.id), e, state)
+                .await
+                .ok();
             return Err(e.to_string());
         }
     }
@@ -111,10 +86,10 @@ pub async fn handle_msg(
         warn!(
             "missing information in payload -- payload format should be <channel_name> <chat_content>"
         );
-        send_err(tx, Some(parsed_msg.id), "missing information in payload -- payload format should be <channel_name> <chat_content>", state).await.ok();
+        send_msg("ERR", tx, Some(parsed_msg.id), "missing information in payload -- payload format should be <channel_name> <chat_content>", state).await.ok();
 
-        // return Ok(());
-        return Err(String::from("missing information in payload"));
+        return Ok(());
+        // return Err(String::from("missing information in payload"));
     }
 
     let channel = parts[0];
@@ -123,9 +98,11 @@ pub async fn handle_msg(
     let result = get_broadcast_recipients(state, client_id, channel);
     if let Err(e) = result {
         state.metrics.lock().unwrap().add_error_event();
-        send_err(tx, Some(parsed_msg.id), e, state).await.ok();
-        // return Ok(());
-        return Err(e.to_string());
+        send_msg("ERR", tx, Some(parsed_msg.id), e, state)
+            .await
+            .ok();
+        return Ok(());
+        // return Err(e.to_string());
     }
 
     let (sender, recipients) = result.unwrap();

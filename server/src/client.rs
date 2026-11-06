@@ -1,4 +1,4 @@
-use crate::protocol::ProtocolMessage;
+use crate::{drone::Drone, protocol::ProtocolMessage};
 use std::{io::Result, net::SocketAddr};
 use tokio::sync::mpsc;
 
@@ -9,6 +9,7 @@ pub struct Client {
     username: Option<String>,
     channels: Vec<String>,
     message_id: u32,
+    drone: Option<Drone>,
 }
 
 impl Client {
@@ -19,6 +20,7 @@ impl Client {
             username: None,
             channels: Vec::new(),
             message_id: 0,
+            drone: None,
         }
     }
 
@@ -56,5 +58,11 @@ impl Client {
 
     pub fn in_channel(&self, channel: &str) -> bool {
         self.channels.iter().any(|c| c == channel)
+    }
+
+    pub fn assign_drone(&mut self) {
+        if self.username != Some(String::from("coordinator")) {
+            self.drone = Some(Drone::new());
+        }
     }
 }

@@ -2,6 +2,7 @@ use std::{io, net::SocketAddr};
 
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
+    sync::mpsc::Sender,
     time::{Instant, timeout_at},
 };
 use tracing::{debug, info, warn};
@@ -22,7 +23,7 @@ pub struct MsgReadError {
     pub err: String,
 }
 
-const VALID_MSG_TYPES: [&str; 5] = ["TST ", "USR ", "ERR ", "MSG ", "MET "];
+const VALID_MSG_TYPES: [&str; 7] = ["TST ", "USR ", "ERR ", "MSG ", "MET ", "MAP ", "OBS "];
 pub const MAX_MSG_LENGTH: usize = 4096;
 
 impl ProtocolMessage {
@@ -106,6 +107,30 @@ pub fn parse_message(length: usize, msg_buf: Vec<u8>) -> Result<ProtocolMessage,
         message_type: String::from(msg_type.trim()),
         payload: String::from(payload),
     })
+}
+
+pub async fn send_msg(
+    msg_type: &str,
+    tx: &Sender<ProtocolMessage>,
+    id: Option<u32>,
+    msg: &str,
+    state: &SharedState,
+) -> Result<(), &'static str> {
+    match build_message(msg_type, id, msg.to_string()) {
+        Ok(m) => {
+            debug!(msg_type, id, msg, "sent message");
+            if let Err(e) = tx.send(m).await {
+                warn!("failed to send {} message: {:?}", msg_type, e);
+                return Err("failed to send message");
+            }
+        }
+        Err(e) => {
+            warn!("failed to build {} message: {:?}", msg_type, e);
+            state.metrics.lock().unwrap().add_error_event();
+            return Err("failed to build message");
+        }
+    }
+    Ok(())
 }
 
 /// Reads exactly `buf.len()` bytes, giving up at `deadline` if one is given.
