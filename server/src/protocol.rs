@@ -23,7 +23,9 @@ pub struct MsgReadError {
     pub err: String,
 }
 
-const VALID_MSG_TYPES: [&str; 7] = ["TST ", "USR ", "ERR ", "MSG ", "MET ", "MAP ", "OBS "];
+const VALID_MSG_TYPES: [&str; 8] = [
+    "TST ", "USR ", "ERR ", "MSG ", "MET ", "MAP ", "OBS ", "TSK ",
+];
 pub const MAX_MSG_LENGTH: usize = 4096;
 
 impl ProtocolMessage {
@@ -52,10 +54,6 @@ pub fn build_message(
         );
         return Err(String::from("invalid message type"));
     };
-
-    if msg_type == "ERR" {
-        debug!(msg_type, msg_id, msg_payload);
-    }
 
     Ok(ProtocolMessage {
         length,
@@ -116,6 +114,9 @@ pub async fn send_msg(
     msg: &str,
     state: &SharedState,
 ) -> Result<(), &'static str> {
+    if msg_type == "ERR" {
+        warn!(msg);
+    }
     match build_message(msg_type, id, msg.to_string()) {
         Ok(m) => {
             debug!(msg_type, id, msg, "sent message");

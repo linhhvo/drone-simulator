@@ -1,6 +1,11 @@
-use crate::{drone::Drone, protocol::ProtocolMessage};
-use std::{io::Result, net::SocketAddr};
+use crate::{
+    coordinator_client::{COORD_USERNAME, Task},
+    drone::Drone,
+    protocol::ProtocolMessage,
+};
+use std::{io, net::SocketAddr};
 use tokio::sync::mpsc;
+use tracing::debug;
 
 #[derive(Debug)]
 pub struct Client {
@@ -40,9 +45,25 @@ impl Client {
         self.channels.clone()
     }
 
-    pub fn register_user(&mut self, username: String, channel: String) -> Result<()> {
+    pub fn drone(&self) -> Option<Drone> {
+        self.drone
+    }
+
+    pub fn register_user(&mut self, username: String, channel: String) -> io::Result<()> {
         self.username = Some(username);
-        self.channels.push(channel);
+
+        if self.username != Some(COORD_USERNAME.to_string()) {
+            self.channels.push(channel);
+            self.drone = Some(Drone::new());
+        };
+
+        debug!(
+            address = format!("{:?}", self.address),
+            username = format!("{:?}", self.username),
+            channels = format!("{:?}", self.channels),
+            drone = format!("{:?}", self.drone),
+            "client info"
+        );
         Ok(())
     }
 
@@ -60,9 +81,19 @@ impl Client {
         self.channels.iter().any(|c| c == channel)
     }
 
-    pub fn assign_drone(&mut self) {
-        if self.username != Some(String::from("coordinator")) {
-            self.drone = Some(Drone::new());
-        }
+    pub fn assign_task(&mut self, task: Task) -> Result<(), &'static str> {
+        let drone = self
+            .drone
+            .as_mut()
+            .ok_or("no drone assigned to this client")?;
+        drone.assign_task(task);
+        debug!(
+            address = format!("{:?}", self.address),
+            username = format!("{:?}", self.username),
+            channels = format!("{:?}", self.channels),
+            drone = format!("{:?}", self.drone),
+            "client info"
+        );
+        Ok(())
     }
 }

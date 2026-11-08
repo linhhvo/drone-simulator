@@ -2,6 +2,7 @@ use tokio::sync::mpsc::{self, Sender};
 use tracing::warn;
 
 use crate::{
+    coordinator_client::{Task, get_coordinator_client_id},
     helper::{check_username, get_broadcast_recipients},
     protocol::{ProtocolMessage, build_message, send_msg},
     shared_state::SharedState,
@@ -136,4 +137,91 @@ pub async fn handle_msg(
     }
 
     Ok(())
+}
+
+pub async fn handle_tsk(
+    state: &SharedState,
+    parsed_msg: ProtocolMessage,
+    tx: &Sender<ProtocolMessage>,
+    client_id: u64,
+) -> Result<(), String> {
+    // verify that task assignment message comes from coordinator client
+    match get_coordinator_client_id(state) {
+        Some(id) if id != client_id => {
+            return send_msg(
+                "ERR",
+                tx,
+                Some(parsed_msg.id),
+                "this client is not registered as a task coordinator",
+                state,
+            )
+            .await
+            .map_err(|e| e.to_string());
+        }
+        None => {
+            return send_msg(
+                "ERR",
+                tx,
+                Some(parsed_msg.id),
+                "no coordinator client registered",
+                state,
+            )
+            .await
+            .map_err(|e| e.to_string());
+        }
+        Some(_) => {}
+    };
+
+    // get drone_id from message payload
+    let target_drone = parsed_msg.payload.split(' ').next().unwrap_or("");
+    if target_drone.is_empty() {
+        return send_msg(
+            "ERR",
+            tx,
+            Some(parsed_msg.id),
+            "missing drone ID in payload",
+            state,
+        )
+        .await
+        .map_err(|e| e.to_string());
+    }
+
+    let new_task = {
+        let map = state.map.lock().unwrap();
+        Task::new(map.height, map.width)
+    };
+
+    let new_payload = format!(
+        "{} {} {} {} {}",
+        target_drone, new_task.start_x, new_task.start_y, new_task.fin_x, new_task.fin_y
+    );
+
+    // assign task to client and send ERR message to coordinator client if no client matches given drone ID
+    let (target_tx, error_msg) = {
+        let mut clients = state.clients.lock().unwrap();
+        let target_client = clients.values_mut().find(|c| {
+            c.drone()
+                .is_some_and(|d| d.drone_id.to_string() == target_drone)
+        });
+        match target_client {
+            Some(c) => {
+                if let Err(e) = c.assign_task(new_task) {
+                    (None, Some(e))
+                } else {
+                    (Some(c.tx()), None)
+                }
+            }
+            None => (None, Some("no client found for this drone id")),
+        }
+    };
+
+    if let Some(e) = error_msg {
+        return send_msg("ERR", tx, Some(parsed_msg.id), e, state)
+            .await
+            .map_err(|e| e.to_string());
+    };
+
+    send_msg("TSK", &target_tx.unwrap(), None, &new_payload, state)
+        .await
+        .map_err(|e| e.to_string())
 }

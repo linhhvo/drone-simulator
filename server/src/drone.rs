@@ -1,6 +1,8 @@
 use stdrandom::random_u32;
 
-#[derive(Debug)]
+use crate::coordinator_client::Task;
+
+#[derive(Debug, Clone, Copy)]
 pub enum DroneStatus {
     IDLE,
     STARTED,
@@ -8,7 +10,7 @@ pub enum DroneStatus {
     DISCONNECTED,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Copy, Clone)]
 pub struct Drone {
     pub drone_id: u32,
     pub x: Option<u32>,
@@ -16,14 +18,6 @@ pub struct Drone {
     pub velocity: u32,
     pub status: DroneStatus,
     pub current_task: Option<Task>,
-}
-
-#[derive(Debug)]
-pub struct Task {
-    pub start_x: u32,
-    pub start_y: u32,
-    pub fin_x: u32,
-    pub fin_y: u32,
 }
 
 impl Drone {
@@ -36,5 +30,12 @@ impl Drone {
             status: DroneStatus::IDLE,
             current_task: None,
         }
+    }
+
+    pub fn assign_task(&mut self, task: Task) {
+        self.current_task = Some(task);
+        self.x = Some(task.start_x);
+        self.y = Some(task.start_y);
+        self.status = DroneStatus::STARTED
     }
 }

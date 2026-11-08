@@ -1,10 +1,4 @@
-use std::{
-    error::Error,
-    io::{self, ErrorKind::BrokenPipe},
-    net::SocketAddr,
-    sync::Arc,
-    time::Duration,
-};
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
@@ -18,7 +12,7 @@ use tracing::{debug, info, warn};
 use crate::{
     client::Client,
     map::initialize_map,
-    message_handlers::{handle_met, handle_msg, handle_tst, handle_usr},
+    message_handlers::{handle_met, handle_msg, handle_tsk, handle_tst, handle_usr},
     protocol::{MAX_MSG_LENGTH, ProtocolMessage, parse_message, read_part, send_msg},
     shared_state::SharedState,
 };
@@ -150,6 +144,7 @@ where
             "MET" => handle_met(&state, parsed_msg, &tx).await,
             "USR" => handle_usr(&state, parsed_msg, &tx, client_id).await,
             "MSG" => handle_msg(&state, parsed_msg, &tx, client_id).await,
+            "TSK" => handle_tsk(&state, parsed_msg, &tx, client_id).await,
             _ => Err(String::from("invalid message type")),
         };
 

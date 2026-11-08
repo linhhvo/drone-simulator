@@ -1,0 +1,37 @@
+// connect to server as user coordinator
+// generate a random task
+// assign task to an idle drone
+
+use rand::random_range;
+
+use crate::shared_state::SharedState;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Task {
+    pub start_x: u32,
+    pub start_y: u32,
+    pub fin_x: u32,
+    pub fin_y: u32,
+}
+
+impl Task {
+    pub fn new(map_height: u32, map_width: u32) -> Task {
+        Task {
+            start_x: 1,
+            start_y: 1,
+            fin_x: random_range((map_width / 2)..map_width),
+            fin_y: random_range((map_height / 2)..map_height),
+        }
+    }
+}
+
+pub const COORD_USERNAME: &str = "coordinator";
+
+pub fn get_coordinator_client_id(state: &SharedState) -> Option<u64> {
+    let clients = state.clients.lock().unwrap();
+
+    clients
+        .iter()
+        .find(|c| c.1.username().is_some_and(|n| n == COORD_USERNAME))
+        .map(|c| c.0.clone())
+}
