@@ -1,7 +1,7 @@
 use tokio::sync::mpsc;
 use tracing::warn;
 
-use crate::{protocol::ProtocolMessage, shared_state::SharedState};
+use crate::{client, protocol::ProtocolMessage, shared_state::SharedState};
 
 /// Check if username in request USR message is available and register if username is available
 pub fn check_username(
@@ -58,4 +58,11 @@ pub fn get_broadcast_recipients(
         .collect();
 
     Ok((sender, recipients))
+}
+
+pub fn disconnect_client(state: &SharedState, client_id: u64) {
+    if let Some(client) = state.clients.lock().unwrap().get(&client_id) {
+        warn!("force disconnecting client {}", client.address());
+        client.disconnect();
+    }
 }

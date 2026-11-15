@@ -5,12 +5,14 @@ use crate::{
 };
 use std::{io, net::SocketAddr};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 #[derive(Debug)]
 pub struct Client {
     tx: mpsc::Sender<ProtocolMessage>,
     address: SocketAddr,
+    cancel: CancellationToken,
     username: Option<String>,
     channels: Vec<String>,
     message_id: u32,
@@ -22,6 +24,7 @@ impl Client {
         Client {
             tx,
             address,
+            cancel: CancellationToken::new(),
             username: None,
             channels: Vec::new(),
             message_id: 0,
@@ -35,6 +38,15 @@ impl Client {
 
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    pub fn cancel_token(&self) -> CancellationToken {
+        self.cancel.clone()
+    }
+
+    /// Shut down this client's tasks
+    pub fn disconnect(&self) {
+        self.cancel.cancel();
     }
 
     pub fn username(&self) -> Option<String> {

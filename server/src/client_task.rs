@@ -4,13 +4,15 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     sync::mpsc,
     task,
-    time::Instant,
+    time::{Instant, timeout},
 };
 
 use tracing::{debug, info, warn};
 
 use crate::{
     client::Client,
+    coordinator_client::get_coordinator_client_tx,
+    drone::DroneStatus,
     map::initialize_map,
     message_handlers::{handle_lst, handle_met, handle_msg, handle_tsk, handle_tst, handle_usr},
     protocol::{MAX_MSG_LENGTH, ProtocolMessage, parse_message, read_part, send_msg},
@@ -28,18 +30,33 @@ where
 {
     let (tx, mut rx) = mpsc::channel::<ProtocolMessage>(64);
     let client = Client::new(tx.clone(), address);
+    let cancel = client.cancel_token();
     state.clients.lock().unwrap().insert(client_id, client);
 
     let (mut read_half, mut write_half) = tokio::io::split(socket);
 
-    let state_for_writer = Arc::clone(&state);
     // separate task for writing message to client
+    let state_for_writer = Arc::clone(&state);
+    let writer_cancel = cancel.clone();
     task::spawn(async move {
-        while let Some(m) = rx.recv().await {
-            if let Err(e) = write_half.write_all(&m.to_bytes()).await {
-                warn!("failed to send message to client: {:?}", e);
-                state_for_writer.metrics.lock().unwrap().add_error_event();
-                break;
+        loop {
+            tokio::select! {
+                _ = writer_cancel.cancelled() => break,
+            m = rx.recv() => {
+                let Some(m) = m else {break};
+                match timeout(Duration::from_secs(5), write_half.write_all(&m.to_bytes())).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                    warn!("failed to send message to client: {:?}", e);
+                    state_for_writer.metrics.lock().unwrap().add_error_event();
+                    break;
+                }
+                Err(_) => {
+                    warn!("write to client timed out");
+                    break;
+                }
+                }
+            }
             }
         }
         // Send TLS close_notify and close the write side once there is nothing left to send.
@@ -58,16 +75,22 @@ where
         let mut msg_buf = vec![0u8; MAX_MSG_LENGTH];
 
         // Wait for the first byte of the next message. An idle client is fine: no timeout here.
-        if !read_part(
+        // If the client is forced disconnected (i.e. can't receive task or broadcast message), cancel read task
+        let got_first_byte = tokio::select! {
+            _ = cancel.cancelled() => {
+                info!("client {address} was disconnected by the server");
+                break;
+            }
+            ok = read_part(
             &mut read_half,
             &mut msg_buf[..1],
             None,
             false,
             &state,
             address,
-        )
-        .await
-        {
+        ) => ok,
+        };
+        if !got_first_byte {
             break;
         }
 
@@ -155,7 +178,19 @@ where
     } // end of read loop
 
     // Drop client connection
-    state.clients.lock().unwrap().remove(&client_id);
+    let removed_client = state.clients.lock().unwrap().remove(&client_id);
+
+    // Send updated drone status to coordinator client
+    if let Some(c) = removed_client {
+        if let Some(d) = c.drone() {
+            if let Some(cc_tx) = get_coordinator_client_tx(&state) {
+                let payload = format!("{} {:#?}", d.drone_id, DroneStatus::DISCONNECTED);
+                if let Err(e) = send_msg("STT", &cc_tx, None, &payload, &state).await {
+                    warn!("failed to send drone status to task coordinator: {e:?}");
+                }
+            }
+        }
+    }
     info!("Removed client {} from state", address);
     Ok(())
 }

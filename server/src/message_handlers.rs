@@ -6,7 +6,7 @@ use tracing::warn;
 use crate::{
     coordinator_client::{Task, get_coordinator_client_id, get_coordinator_client_tx},
     drone::DroneStatus,
-    helper::{check_username, get_broadcast_recipients},
+    helper::{check_username, disconnect_client, get_broadcast_recipients},
     protocol::{ProtocolMessage, build_message, send_msg},
     shared_state::SharedState,
 };
@@ -69,9 +69,9 @@ pub async fn handle_usr(
             // check coordinator exists and send drone id to it
             if let Some(cc_tx) = get_coordinator_client_tx(state) {
                 if let Some(d) = drone_id {
-                    let payload = format!("{} IDLE", d);
+                    let payload = format!("{} {:#?}", d, DroneStatus::IDLE);
                     if let Err(e) = send_msg("STT", &cc_tx, None, &payload, state).await {
-                        warn!("cannot send drone status to task coordinator: {e:?}");
+                        warn!("failed to send drone status to task coordinator: {e:?}");
                     }
                 }
             }
@@ -105,7 +105,6 @@ pub async fn handle_msg(
         send_msg("ERR", tx, Some(parsed_msg.id), "missing information in payload -- payload format should be <channel_name> <chat_content>", state).await.ok();
 
         return Ok(());
-        // return Err(String::from("missing information in payload"));
     }
 
     let channel = parts[0];
@@ -118,30 +117,28 @@ pub async fn handle_msg(
             .await
             .ok();
         return Ok(());
-        // return Err(e.to_string());
     }
 
     let (sender, recipients) = result.unwrap();
 
+    let mut unresponsive_clients: Vec<u64> = Vec::new();
     // broadcast request chat message to all users in the channel
-    for recipient_client in recipients {
+    for (recipient_id, recipient_tx, msg_id) in recipients {
         match build_message(
             "MSG",
-            Some(recipient_client.2),
+            Some(msg_id),
             format!("{} {} {}", sender, channel, content),
         ) {
-            Ok(m) => match recipient_client.1.try_send(m) {
+            Ok(m) => match recipient_tx.try_send(m) {
                 Ok(()) => (),
                 Err(mpsc::error::TrySendError::Full(_)) => {
                     warn!("client's channel is full. dropping message...");
                     state.metrics.lock().unwrap().add_error_event();
                 }
                 Err(mpsc::error::TrySendError::Closed(_)) => {
-                    warn!("client's channel is closed");
-                    // disconnect when the sender's write task is closed but not when a recipient's write task is closed
-                    if recipient_client.0 == client_id {
-                        return Err(String::from("server's write task is closed"));
-                    }
+                    warn!("recipient {recipient_id}'s write task is closed");
+                    // disconnect when the sender's write task is closed
+                    unresponsive_clients.push(recipient_id);
                 }
             },
             Err(e) => {
@@ -149,6 +146,10 @@ pub async fn handle_msg(
                 state.metrics.lock().unwrap().add_error_event();
             }
         };
+    }
+
+    for id in unresponsive_clients {
+        disconnect_client(state, id);
     }
 
     Ok(())
@@ -238,7 +239,15 @@ pub async fn handle_tsk(
 
     send_msg("TSK", &target_tx.unwrap(), None, &new_payload, state)
         .await
-        .map_err(|e| e.to_string())
+        .ok();
+
+    // if can't echo message back to coordinator client, disconnect from coordinator client
+    if let Err(e) = tx.send(parsed_msg).await {
+        warn!("failed to echo TSK message: {:?}", e);
+        return Err(e.to_string());
+    }
+
+    Ok(())
 }
 
 pub async fn handle_lst(
