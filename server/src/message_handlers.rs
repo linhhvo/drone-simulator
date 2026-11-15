@@ -1,8 +1,11 @@
+use std::collections::HashMap;
+
 use tokio::sync::mpsc::{self, Sender};
 use tracing::warn;
 
 use crate::{
-    coordinator_client::{Task, get_coordinator_client_id},
+    coordinator_client::{Task, get_coordinator_client_id, get_coordinator_client_tx},
+    drone::DroneStatus,
     helper::{check_username, get_broadcast_recipients},
     protocol::{ProtocolMessage, build_message, send_msg},
     shared_state::SharedState,
@@ -30,7 +33,8 @@ pub async fn handle_met(
     }
     Ok(())
 }
-
+/// Send an ERR response to the client if an username payload is missing or if the username is already taken
+/// Register user if username is valid and send a message to coordinator client to notify of a new idle drone
 pub async fn handle_usr(
     state: &SharedState,
     parsed_msg: ProtocolMessage,
@@ -56,10 +60,20 @@ pub async fn handle_usr(
     let result = check_username(state, client_id, parsed_msg.payload.clone());
 
     match result {
-        Ok(()) => {
+        Ok(drone_id) => {
             if let Err(e) = tx.send(parsed_msg).await {
                 warn!("failed to echo USR message: {:?}", e);
                 return Err(e.to_string());
+            }
+
+            // check coordinator exists and send drone id to it
+            if let Some(cc_tx) = get_coordinator_client_tx(state) {
+                if let Some(d) = drone_id {
+                    let payload = format!("{} IDLE", d);
+                    if let Err(e) = send_msg("STT", &cc_tx, None, &payload, state).await {
+                        warn!("cannot send drone status to task coordinator: {e:?}");
+                    }
+                }
             }
         }
         Err(e) => {
@@ -70,6 +84,7 @@ pub async fn handle_usr(
             return Err(e.to_string());
         }
     }
+
     Ok(())
 }
 
@@ -224,4 +239,27 @@ pub async fn handle_tsk(
     send_msg("TSK", &target_tx.unwrap(), None, &new_payload, state)
         .await
         .map_err(|e| e.to_string())
+}
+
+pub async fn handle_lst(
+    state: &SharedState,
+    parsed_msg: ProtocolMessage,
+    tx: &Sender<ProtocolMessage>,
+) -> Result<(), String> {
+    let mut drones: HashMap<u32, DroneStatus> = HashMap::new();
+    for client in state.clients.lock().unwrap().values() {
+        if let Some(d) = client.drone() {
+            drones.insert(d.drone_id, d.status);
+        }
+    }
+
+    if let Ok(s) = serde_json::to_string(&drones) {
+        send_msg("LST", tx, Some(parsed_msg.id), &s, state)
+            .await
+            .ok();
+    } else {
+        warn!("failed to convert drones map to string for message payload");
+    }
+
+    Ok(())
 }

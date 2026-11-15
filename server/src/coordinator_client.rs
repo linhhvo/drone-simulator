@@ -3,8 +3,9 @@
 // assign task to an idle drone
 
 use rand::random_range;
+use tokio::sync::mpsc::Sender;
 
-use crate::shared_state::SharedState;
+use crate::{protocol::ProtocolMessage, shared_state::SharedState};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Task {
@@ -34,4 +35,13 @@ pub fn get_coordinator_client_id(state: &SharedState) -> Option<u64> {
         .iter()
         .find(|c| c.1.username().is_some_and(|n| n == COORD_USERNAME))
         .map(|c| c.0.clone())
+}
+
+pub fn get_coordinator_client_tx(state: &SharedState) -> Option<Sender<ProtocolMessage>> {
+    let clients = state.clients.lock().unwrap();
+
+    clients
+        .iter()
+        .find(|c| c.1.username().is_some_and(|n| n == COORD_USERNAME))
+        .map(|c| c.1.tx())
 }

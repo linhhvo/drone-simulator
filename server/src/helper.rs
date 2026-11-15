@@ -8,7 +8,7 @@ pub fn check_username(
     state: &SharedState,
     client_id: u64,
     payload: String,
-) -> core::result::Result<(), &'static str> {
+) -> core::result::Result<Option<u32>, &'static str> {
     let mut clients = state.clients.lock().unwrap();
     let username_taken = clients
         .values()

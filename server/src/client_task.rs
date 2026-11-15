@@ -12,7 +12,7 @@ use tracing::{debug, info, warn};
 use crate::{
     client::Client,
     map::initialize_map,
-    message_handlers::{handle_met, handle_msg, handle_tsk, handle_tst, handle_usr},
+    message_handlers::{handle_lst, handle_met, handle_msg, handle_tsk, handle_tst, handle_usr},
     protocol::{MAX_MSG_LENGTH, ProtocolMessage, parse_message, read_part, send_msg},
     shared_state::SharedState,
 };
@@ -145,6 +145,7 @@ where
             "USR" => handle_usr(&state, parsed_msg, &tx, client_id).await,
             "MSG" => handle_msg(&state, parsed_msg, &tx, client_id).await,
             "TSK" => handle_tsk(&state, parsed_msg, &tx, client_id).await,
+            "LST" => handle_lst(&state, parsed_msg, &tx).await,
             _ => Err(String::from("invalid message type")),
         };
 

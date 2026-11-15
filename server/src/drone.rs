@@ -2,7 +2,7 @@ use stdrandom::random_u32;
 
 use crate::coordinator_client::Task;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize)]
 pub enum DroneStatus {
     IDLE,
     STARTED,

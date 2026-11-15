@@ -49,7 +49,7 @@ impl Client {
         self.drone
     }
 
-    pub fn register_user(&mut self, username: String, channel: String) -> io::Result<()> {
+    pub fn register_user(&mut self, username: String, channel: String) -> io::Result<Option<u32>> {
         self.username = Some(username);
 
         if self.username != Some(COORD_USERNAME.to_string()) {
@@ -64,7 +64,7 @@ impl Client {
             drone = format!("{:?}", self.drone),
             "client info"
         );
-        Ok(())
+        Ok(self.drone.and_then(|d| Some(d.drone_id)))
     }
 
     pub fn next_msg_id(&mut self) -> u32 {
