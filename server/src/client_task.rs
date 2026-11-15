@@ -14,7 +14,9 @@ use crate::{
     coordinator_client::get_coordinator_client_tx,
     drone::DroneStatus,
     map::initialize_map,
-    message_handlers::{handle_lst, handle_met, handle_msg, handle_tsk, handle_tst, handle_usr},
+    message_handlers::{
+        handle_lst, handle_met, handle_msg, handle_pos, handle_tsk, handle_tst, handle_usr,
+    },
     protocol::{MAX_MSG_LENGTH, ProtocolMessage, parse_message, read_part, send_msg},
     shared_state::SharedState,
 };
@@ -169,7 +171,11 @@ where
             "MSG" => handle_msg(&state, parsed_msg, &tx, client_id).await,
             "TSK" => handle_tsk(&state, parsed_msg, &tx, client_id).await,
             "LST" => handle_lst(&state, parsed_msg, &tx).await,
-            _ => Err(String::from("invalid message type")),
+            "POS" => handle_pos(&state, parsed_msg, &tx, client_id).await,
+            _ => {
+                warn!("invalid message type");
+                Err(String::from("invalid message type"))
+            }
         };
 
         if handler_result.is_err() {

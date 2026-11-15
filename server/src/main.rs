@@ -168,7 +168,7 @@ async fn main() -> Result<()> {
             };
 
             let client_id = state
-                .counter
+                .next_client_id
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             state.metrics.lock().unwrap().add_connection();
 

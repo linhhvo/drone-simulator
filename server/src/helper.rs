@@ -1,7 +1,11 @@
+use std::sync::atomic::Ordering::Relaxed;
+
 use tokio::sync::mpsc;
 use tracing::warn;
 
-use crate::{client, protocol::ProtocolMessage, shared_state::SharedState};
+use crate::{
+    coordinator_client::COORD_USERNAME, protocol::ProtocolMessage, shared_state::SharedState,
+};
 
 /// Check if username in request USR message is available and register if username is available
 pub fn check_username(
@@ -17,14 +21,25 @@ pub fn check_username(
         return Err("username already taken");
     }
 
-    clients
-        .get_mut(&client_id)
-        .ok_or("client not found")?
-        .register_user(payload.clone(), String::from("general"))
+    let client = clients.get_mut(&client_id).ok_or("client not found")?;
+    if client.username().is_some() {
+        return Err("already registered");
+    }
+
+    let drone_id = if payload == COORD_USERNAME {
+        None
+    } else {
+        Some(state.next_drone_id.fetch_add(1, Relaxed))
+    };
+
+    client
+        .register_user(payload, String::from("general"), drone_id)
         .map_err(|e| {
             warn!("failed to register user: {:?}", e);
             "failed to register user"
-        })
+        })?;
+
+    Ok(drone_id)
 }
 
 /// Gets all clients that are in the channel to broadcast message.
@@ -65,4 +80,41 @@ pub fn disconnect_client(state: &SharedState, client_id: u64) {
         warn!("force disconnecting client {}", client.address());
         client.disconnect();
     }
+}
+
+pub fn check_drone(
+    state: &SharedState,
+    client_id: u64,
+    target_drone_id: &str,
+) -> core::result::Result<(), &'static str> {
+    let mut clients = state.clients.lock().unwrap();
+    // check that this client's drone is available and has an assigned task
+    let client = clients.get_mut(&client_id).ok_or("client not found")?;
+    let drone = client.drone().ok_or("no drone assigned to this client")?;
+    if drone.drone_id.to_string() != target_drone_id {
+        return Err("invalid drone");
+    }
+    if drone.current_task.is_none() {
+        return Err("no task assigned to drone");
+    }
+    Ok(())
+}
+
+pub fn check_move_position(
+    state: &SharedState,
+    x_pos: &str,
+    y_pos: &str,
+) -> core::result::Result<(), &'static str> {
+    let map = state.map.lock().unwrap();
+    let x: u32 = x_pos.parse().map_err(|_| "invalid x value")?;
+    let y: u32 = y_pos.parse().map_err(|_| "invalid y value")?;
+    if x < 1 || x > map.width {
+        return Err("x is out of map bound");
+    }
+
+    if y < 1 || y > map.height {
+        return Err("y is out of map bound");
+    }
+
+    Ok(())
 }

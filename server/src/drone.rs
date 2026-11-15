@@ -1,4 +1,3 @@
-use stdrandom::random_u32;
 
 use crate::coordinator_client::Task;
 
@@ -21,9 +20,9 @@ pub struct Drone {
 }
 
 impl Drone {
-    pub fn new() -> Drone {
+    pub fn new(id: u32) -> Drone {
         Drone {
-            drone_id: random_u32(),
+            drone_id: id,
             x: None,
             y: None,
             velocity: 0,
@@ -37,5 +36,23 @@ impl Drone {
         self.x = Some(task.start_x);
         self.y = Some(task.start_y);
         self.status = DroneStatus::STARTED
+    }
+
+    pub fn update_position(&mut self, new_x: u32, new_y: u32) {
+        self.x = Some(new_x);
+        self.y = Some(new_y);
+    }
+
+    pub fn is_task_complete(&self) -> bool {
+        if let Some(t) = self.current_task {
+            if self.x.unwrap_or(0) == t.fin_x && self.y.unwrap_or(0) == t.fin_y {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn update_status(&mut self, new_status: DroneStatus) {
+        self.status = new_status
     }
 }

@@ -9,7 +9,7 @@ use tracing::{debug, info, warn};
 
 use crate::shared_state::SharedState;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub struct ProtocolMessage {
     pub length: usize,
     pub id: u32,

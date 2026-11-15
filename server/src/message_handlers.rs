@@ -6,7 +6,10 @@ use tracing::warn;
 use crate::{
     coordinator_client::{Task, get_coordinator_client_id, get_coordinator_client_tx},
     drone::DroneStatus,
-    helper::{check_username, disconnect_client, get_broadcast_recipients},
+    helper::{
+        check_drone, check_move_position, check_username, disconnect_client,
+        get_broadcast_recipients,
+    },
     protocol::{ProtocolMessage, build_message, send_msg},
     shared_state::SharedState,
 };
@@ -28,10 +31,9 @@ pub async fn handle_met(
     tx: &Sender<ProtocolMessage>,
 ) -> Result<(), String> {
     let metrics_json = state.metrics.lock().unwrap().to_string().unwrap();
-    if let Err(e) = send_msg("MET", tx, Some(parsed_msg.id), metrics_json.as_str(), state).await {
-        return Err(e.to_string());
-    }
-    Ok(())
+    return send_msg("MET", tx, Some(parsed_msg.id), metrics_json.as_str(), state)
+        .await
+        .map_err(|e| e.to_string());
 }
 /// Send an ERR response to the client if an username payload is missing or if the username is already taken
 /// Register user if username is valid and send a message to coordinator client to notify of a new idle drone
@@ -43,7 +45,7 @@ pub async fn handle_usr(
 ) -> Result<(), String> {
     if parsed_msg.payload.is_empty() {
         state.metrics.lock().unwrap().add_error_event();
-        if let Err(e) = send_msg(
+        return send_msg(
             "ERR",
             tx,
             Some(parsed_msg.id),
@@ -51,20 +53,17 @@ pub async fn handle_usr(
             state,
         )
         .await
-        {
-            return Err(e.to_string());
-        }
-        return Ok(());
+        .map_err(|e| e.to_string());
     }
 
     let result = check_username(state, client_id, parsed_msg.payload.clone());
 
     match result {
         Ok(drone_id) => {
-            if let Err(e) = tx.send(parsed_msg).await {
-                warn!("failed to echo USR message: {:?}", e);
-                return Err(e.to_string());
-            }
+            let payload = format!("{} {}", parsed_msg.payload, drone_id.unwrap_or(0));
+            send_msg("USR", tx, Some(parsed_msg.id), &payload, state)
+                .await
+                .map_err(|e| e.to_string())?;
 
             // check coordinator exists and send drone id to it
             if let Some(cc_tx) = get_coordinator_client_tx(state) {
@@ -76,6 +75,15 @@ pub async fn handle_usr(
                 }
             }
         }
+        Err(e) if e == "already registered" => send_msg(
+            "ERR",
+            tx,
+            Some(parsed_msg.id),
+            "this client has already been registered",
+            state,
+        )
+        .await
+        .map_err(|e| e.to_string())?,
         Err(e) => {
             state.metrics.lock().unwrap().add_error_event();
             send_msg("ERR", tx, Some(parsed_msg.id), e, state)
@@ -99,12 +107,8 @@ pub async fn handle_msg(
     // if can't extract both channel and chat content from the payload, send ERR message to client
     if parts.len() < 2 {
         state.metrics.lock().unwrap().add_error_event();
-        warn!(
-            "missing information in payload -- payload format should be <channel_name> <chat_content>"
-        );
-        send_msg("ERR", tx, Some(parsed_msg.id), "missing information in payload -- payload format should be <channel_name> <chat_content>", state).await.ok();
-
-        return Ok(());
+        warn!("missing information in payload");
+        return send_msg("ERR", tx, Some(parsed_msg.id), "missing information in payload -- payload format should be <channel_name> <chat_content>", state).await.map_err(|e| e.to_string());
     }
 
     let channel = parts[0];
@@ -113,10 +117,9 @@ pub async fn handle_msg(
     let result = get_broadcast_recipients(state, client_id, channel);
     if let Err(e) = result {
         state.metrics.lock().unwrap().add_error_event();
-        send_msg("ERR", tx, Some(parsed_msg.id), e, state)
+        return send_msg("ERR", tx, Some(parsed_msg.id), e, state)
             .await
-            .ok();
-        return Ok(());
+            .map_err(|e| e.to_string());
     }
 
     let (sender, recipients) = result.unwrap();
@@ -239,7 +242,7 @@ pub async fn handle_tsk(
 
     send_msg("TSK", &target_tx.unwrap(), None, &new_payload, state)
         .await
-        .ok();
+        .map_err(|e| e.to_string())?;
 
     // if can't echo message back to coordinator client, disconnect from coordinator client
     if let Err(e) = tx.send(parsed_msg).await {
@@ -265,9 +268,69 @@ pub async fn handle_lst(
     if let Ok(s) = serde_json::to_string(&drones) {
         send_msg("LST", tx, Some(parsed_msg.id), &s, state)
             .await
-            .ok();
+            .map_err(|e| e.to_string())?;
     } else {
         warn!("failed to convert drones map to string for message payload");
+    }
+
+    Ok(())
+}
+
+pub async fn handle_pos(
+    state: &SharedState,
+    parsed_msg: ProtocolMessage,
+    tx: &Sender<ProtocolMessage>,
+    client_id: u64,
+) -> Result<(), String> {
+    let parts: Vec<&str> = parsed_msg.payload.splitn(3, ' ').collect();
+    // send ERR message to client if missing any payload component
+    if parts.len() < 3 {
+        state.metrics.lock().unwrap().add_error_event();
+        warn!("missing information in payload");
+        return send_msg("ERR", tx, Some(parsed_msg.id), "missing information in payload -- payload format should be <drone_id> <x_position> <y_position>", state).await.map_err(|e| e.to_string());
+    }
+
+    if let Err(e) = check_drone(state, client_id, parts[0]) {
+        return send_msg("ERR", tx, Some(parsed_msg.id), e, state)
+            .await
+            .map_err(|e| e.to_string());
+    }
+
+    if let Err(e) = check_move_position(state, parts[1], parts[2]) {
+        return send_msg("ERR", tx, Some(parsed_msg.id), e, state)
+            .await
+            .map_err(|e| e.to_string());
+    }
+
+    let result = get_broadcast_recipients(state, client_id, "general");
+    if let Err(e) = result {
+        state.metrics.lock().unwrap().add_error_event();
+        return send_msg("ERR", tx, Some(parsed_msg.id), e, state)
+            .await
+            .map_err(|e| e.to_string());
+    }
+
+    let (_, recipients) = result.unwrap();
+
+    let mut unresponsive_clients: Vec<u64> = Vec::new();
+    // broadcast drone position to all clients
+    for (recipient_id, recipient_tx, _) in recipients {
+        match recipient_tx.try_send(parsed_msg.clone()) {
+            Ok(()) => (),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                warn!("client's channel is full. dropping message...");
+                state.metrics.lock().unwrap().add_error_event();
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                warn!("recipient {recipient_id}'s write task is closed");
+                // disconnect when the sender's write task is closed
+                unresponsive_clients.push(recipient_id);
+            }
+        }
+    }
+
+    for id in unresponsive_clients {
+        disconnect_client(state, id);
     }
 
     Ok(())

@@ -1,8 +1,4 @@
-use crate::{
-    coordinator_client::{COORD_USERNAME, Task},
-    drone::Drone,
-    protocol::ProtocolMessage,
-};
+use crate::{coordinator_client::Task, drone::Drone, protocol::ProtocolMessage};
 use std::{io, net::SocketAddr};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -61,12 +57,17 @@ impl Client {
         self.drone
     }
 
-    pub fn register_user(&mut self, username: String, channel: String) -> io::Result<Option<u32>> {
+    pub fn register_user(
+        &mut self,
+        username: String,
+        channel: String,
+        drone_id: Option<u32>,
+    ) -> io::Result<()> {
         self.username = Some(username);
 
-        if self.username != Some(COORD_USERNAME.to_string()) {
+        if let Some(d) = drone_id {
             self.channels.push(channel);
-            self.drone = Some(Drone::new());
+            self.drone = Some(Drone::new(d));
         };
 
         debug!(
@@ -76,7 +77,7 @@ impl Client {
             drone = format!("{:?}", self.drone),
             "client info"
         );
-        Ok(self.drone.and_then(|d| Some(d.drone_id)))
+        Ok(())
     }
 
     pub fn next_msg_id(&mut self) -> u32 {
