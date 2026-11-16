@@ -53,8 +53,12 @@ impl Client {
         self.channels.clone()
     }
 
-    pub fn drone(&self) -> Option<Drone> {
-        self.drone
+    pub fn drone(&self) -> Option<&Drone> {
+        self.drone.as_ref()
+    }
+
+    pub fn drone_mut(&mut self) -> Option<&mut Drone> {
+        self.drone.as_mut()
     }
 
     pub fn register_user(
@@ -64,9 +68,9 @@ impl Client {
         drone_id: Option<u32>,
     ) -> io::Result<()> {
         self.username = Some(username);
+        self.channels.push(channel);
 
         if let Some(d) = drone_id {
-            self.channels.push(channel);
             self.drone = Some(Drone::new(d));
         };
 

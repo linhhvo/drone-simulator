@@ -11,14 +11,15 @@ use tracing::{debug, info, warn};
 
 use crate::{
     client::Client,
-    coordinator_client::get_coordinator_client_tx,
     drone::DroneStatus,
     map::initialize_map,
     message_handlers::{
         handle_inf, handle_lst, handle_met, handle_msg, handle_pos, handle_tsk, handle_tst,
         handle_usr,
     },
-    protocol::{MAX_MSG_LENGTH, ProtocolMessage, parse_message, read_part, send_msg},
+    protocol::{
+        MAX_MSG_LENGTH, ProtocolMessage, broadcast_msg, parse_message, read_part, send_msg,
+    },
     shared_state::SharedState,
 };
 
@@ -192,12 +193,8 @@ where
     // Send updated drone status to coordinator client
     if let Some(c) = removed_client {
         if let Some(d) = c.drone() {
-            if let Some(cc_tx) = get_coordinator_client_tx(&state) {
-                let payload = format!("{} {:#?}", d.drone_id, DroneStatus::DISCONNECTED);
-                if let Err(e) = send_msg("STT", &cc_tx, None, &payload, &state).await {
-                    warn!("failed to send drone status to task coordinator: {e:?}");
-                }
-            }
+            let payload = format!("{} {:#?}", d.drone_id, DroneStatus::DISCONNECTED);
+            broadcast_msg(&state, "general", None, "STT", payload).ok();
         }
     }
     info!("Removed client {} from state", address);

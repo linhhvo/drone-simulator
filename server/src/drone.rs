@@ -1,14 +1,14 @@
-use tracing::debug;
-
 use crate::coordinator_client::Task;
 
-#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[derive(PartialEq, Eq, Debug, Clone, Copy, serde::Serialize)]
 pub enum DroneStatus {
     IDLE,
     STARTED,
     COMPLETED,
     DISCONNECTED,
 }
+
+const FINISH_THRESHOLD: f32 = 0.5;
 
 #[derive(Debug, Copy, Clone)]
 pub struct Drone {
@@ -40,16 +40,15 @@ impl Drone {
     }
 
     pub fn update_position(&mut self, new_x: f32, new_y: f32) -> Result<(), &'static str> {
-        debug!(new_x, new_y);
         if let Some(t) = self.current_task {
             self.x = Some(new_x);
             self.y = Some(new_y);
 
-            debug!(self.x, self.y, "after update");
-
-            if self.x.unwrap_or(0.0) == t.fin_x && self.y.unwrap_or(0.0) == t.fin_y {
-                debug!(self.x, self.y, "check completion");
-                self.status = DroneStatus::COMPLETED
+            if (self.x.unwrap_or(0.0) - t.fin_x).abs() < FINISH_THRESHOLD
+                && (self.y.unwrap_or(0.0) - t.fin_y).abs() < FINISH_THRESHOLD
+            {
+                self.status = DroneStatus::COMPLETED;
+                self.current_task = None;
             }
             return Ok(());
         } else {

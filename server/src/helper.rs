@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use tracing::warn;
 
-use crate::{coordinator_client::COORD_USERNAME, shared_state::SharedState};
+use crate::{coordinator_client::COORD_USERNAME, drone::DroneStatus, shared_state::SharedState};
 
 /// Check if username in request USR message is available and register if username is available
 pub fn check_username(
@@ -53,9 +53,9 @@ pub fn check_drone(
     client_id: u64,
     target_drone_id: &str,
 ) -> core::result::Result<(), &'static str> {
-    let mut clients = state.clients.lock().unwrap();
+    let clients = state.clients.lock().unwrap();
     // check that this client's drone is available and has an assigned task
-    let client = clients.get_mut(&client_id).ok_or("client not found")?;
+    let client = clients.get(&client_id).ok_or("client not found")?;
     let drone = client.drone().ok_or("no drone assigned to this client")?;
     if drone.drone_id.to_string() != target_drone_id {
         return Err("invalid drone");
@@ -87,7 +87,7 @@ pub fn update_drone_position(
     state: &SharedState,
     client_id: u64,
     pos_payload: &str,
-) -> Result<(), &'static str> {
+) -> Result<DroneStatus, &'static str> {
     let parts: Vec<&str> = pos_payload.splitn(3, ' ').collect();
     // send ERR message to client if missing any payload component
     if parts.len() < 3 {
@@ -104,13 +104,15 @@ pub fn update_drone_position(
     // verify that the client is updating position for its own drone
     let mut clients = state.clients.lock().unwrap();
     let client = clients.get_mut(&client_id).ok_or("client not found")?;
-    if let Some(d) = client.drone().as_mut() {
-        if d.drone_id.to_string() != parts[0] {
-            return Err("invalid drone");
-        }
-        // update drone's position and update status if the assigned task is completed
-        return d.update_position(new_x, new_y);
-    } else {
-        return Err("no drone assigned to this client");
+    let d = client
+        .drone_mut()
+        .ok_or("no drone assigned to this client")?;
+
+    if d.drone_id.to_string() != parts[0] {
+        return Err("invalid drone");
     }
+    // update drone's position and update status if the assigned task is completed
+    d.update_position(new_x, new_y)?;
+
+    Ok(d.status)
 }

@@ -237,6 +237,7 @@ pub async fn handle_tsk(
         format!("{} {} {}", target_drone, new_task.start_x, new_task.start_y),
     )
     .ok();
+
     // if can't echo message back to coordinator client, disconnect from coordinator client
     if let Err(e) = tx.send(parsed_msg).await {
         warn!("failed to echo TSK message: {:?}", e);
@@ -273,13 +274,24 @@ pub async fn handle_pos(
     tx: &Sender<ProtocolMessage>,
     client_id: u64,
 ) -> Result<(), String> {
-    if let Err(e) = update_drone_position(state, client_id, &parsed_msg.payload) {
-        return send_msg("ERR", tx, Some(parsed_msg.id), e, state).await;
-    }
+    let status = match update_drone_position(state, client_id, &parsed_msg.payload) {
+        Ok(status) => status,
+        Err(e) => return send_msg("ERR", tx, Some(parsed_msg.id), e, state).await,
+    };
 
-    if let Err(e) = broadcast_msg(state, "general", None, "POS", parsed_msg.payload.clone()) {
-        state.metrics.lock().unwrap().add_error_event();
-        return send_msg("ERR", tx, Some(parsed_msg.id), e, state).await;
+    // Broadcast the position then the status change if the task finished
+    broadcast_msg(state, "general", None, "POS", parsed_msg.payload.clone()).ok();
+
+    if status == DroneStatus::COMPLETED {
+        let drone_id = parsed_msg.payload.split(' ').next().unwrap_or_default();
+        broadcast_msg(
+            state,
+            "general",
+            None,
+            "STT",
+            format!("{drone_id} {status:?}"),
+        )
+        .ok();
     }
     Ok(())
 }
