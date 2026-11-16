@@ -103,6 +103,11 @@ impl Client {
             .drone
             .as_mut()
             .ok_or("no drone assigned to this client")?;
+
+        if drone.current_task.is_some() {
+            return Err("this drone already has an assigned task");
+        }
+
         drone.assign_task(task);
         debug!(
             address = format!("{:?}", self.address),

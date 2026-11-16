@@ -16,12 +16,12 @@ pub struct Task {
 }
 
 impl Task {
-    pub fn new(map_height: f32, map_width: f32) -> Task {
+    pub fn new(start_x: f32, start_y: f32, map_height: f32, map_width: f32) -> Task {
         Task {
-            start_x: 1.0,
-            start_y: 1.0,
-            fin_x: random_range((map_width / 2.0)..map_width),
-            fin_y: random_range((map_height / 2.0)..map_height),
+            start_x: start_x,
+            start_y: start_y,
+            fin_x: random_range(1.0..map_width),
+            fin_y: random_range(1.0..map_height),
         }
     }
 }

@@ -24,8 +24,8 @@ impl Drone {
     pub fn new(id: u32) -> Drone {
         Drone {
             drone_id: id,
-            x: None,
-            y: None,
+            x: Some(1.0),
+            y: Some(1.0),
             velocity: 0,
             status: DroneStatus::IDLE,
             current_task: None,

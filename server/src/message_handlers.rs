@@ -174,8 +174,8 @@ pub async fn handle_tsk(
     };
 
     // get drone_id from message payload
-    let target_drone = parsed_msg.payload.split(' ').next().unwrap_or("");
-    if target_drone.is_empty() {
+    let target_drone_id = parsed_msg.payload.split(' ').next().unwrap_or("");
+    if target_drone_id.is_empty() {
         return send_msg(
             "ERR",
             tx,
@@ -186,47 +186,52 @@ pub async fn handle_tsk(
         .await;
     }
 
-    let new_task = {
+    let (map_height, map_width) = {
         let map = state.map.lock().unwrap();
-        Task::new(map.height, map.width)
+        (map.height, map.width)
+    };
+
+    // Find the target drone's client, build a task starting at that drone's
+    // current position, and assign it, all under a single lock.
+    let assigned = {
+        let mut clients = state.clients.lock().unwrap();
+        let target_client = clients.values_mut().find(|c| {
+            c.drone()
+                .is_some_and(|d| d.drone_id.to_string() == target_drone_id)
+        });
+        match target_client {
+            None => Err("no client found for this drone id"),
+            Some(c) => {
+                let (x, y) = c
+                    .drone()
+                    .map(|d| (d.x.unwrap_or(1.0), d.y.unwrap_or(1.0)))
+                    .unwrap_or((1.0, 1.0));
+                let task = Task::new(x, y, map_height, map_width);
+                c.assign_task(task).map(|()| (c.tx(), task))
+            }
+        }
+    };
+
+    let (target_tx, new_task) = match assigned {
+        Ok(v) => v,
+        Err(e) => return send_msg("ERR", tx, Some(parsed_msg.id), e, state).await,
     };
 
     let new_payload = format!(
         "{} {} {} {} {}",
-        target_drone, new_task.start_x, new_task.start_y, new_task.fin_x, new_task.fin_y
+        target_drone_id, new_task.start_x, new_task.start_y, new_task.fin_x, new_task.fin_y
     );
 
-    // assign task to client and send ERR message to coordinator client if no client matches given drone ID
-    let (target_tx, error_msg) = {
-        let mut clients = state.clients.lock().unwrap();
-        let target_client = clients.values_mut().find(|c| {
-            c.drone()
-                .is_some_and(|d| d.drone_id.to_string() == target_drone)
-        });
-        match target_client {
-            Some(c) => {
-                if let Err(e) = c.assign_task(new_task) {
-                    (None, Some(e))
-                } else {
-                    (Some(c.tx()), None)
-                }
-            }
-            None => (None, Some("no client found for this drone id")),
-        }
-    };
-
-    if let Some(e) = error_msg {
-        return send_msg("ERR", tx, Some(parsed_msg.id), e, state).await;
-    };
-
-    send_msg("TSK", &target_tx.unwrap(), None, &new_payload, state).await?;
+    if let Err(e) = send_msg("TSK", &target_tx, None, &new_payload, state).await {
+        send_msg("ERR", tx, Some(parsed_msg.id), &e, state).await?;
+    }
 
     broadcast_msg(
         state,
         "general",
         None,
         "STT",
-        format!("{} {:?}", target_drone, DroneStatus::STARTED),
+        format!("{} {:?}", target_drone_id, DroneStatus::STARTED),
     )
     .ok();
     broadcast_msg(
@@ -234,7 +239,10 @@ pub async fn handle_tsk(
         "general",
         None,
         "POS",
-        format!("{} {} {}", target_drone, new_task.start_x, new_task.start_y),
+        format!(
+            "{} {} {}",
+            target_drone_id, new_task.start_x, new_task.start_y
+        ),
     )
     .ok();
 
