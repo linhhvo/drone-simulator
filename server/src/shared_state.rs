@@ -18,7 +18,7 @@ pub struct SharedState {
 }
 
 impl SharedState {
-    pub fn new(map_height: u32, map_width: u32) -> SharedState {
+    pub fn new(map_height: f32, map_width: f32) -> SharedState {
         SharedState {
             next_client_id: AtomicU64::new(0),
             clients: Mutex::new(HashMap::new()),

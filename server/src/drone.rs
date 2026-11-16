@@ -1,3 +1,4 @@
+use tracing::debug;
 
 use crate::coordinator_client::Task;
 
@@ -12,8 +13,8 @@ pub enum DroneStatus {
 #[derive(Debug, Copy, Clone)]
 pub struct Drone {
     pub drone_id: u32,
-    pub x: Option<u32>,
-    pub y: Option<u32>,
+    pub x: Option<f32>,
+    pub y: Option<f32>,
     pub velocity: u32,
     pub status: DroneStatus,
     pub current_task: Option<Task>,
@@ -38,21 +39,21 @@ impl Drone {
         self.status = DroneStatus::STARTED
     }
 
-    pub fn update_position(&mut self, new_x: u32, new_y: u32) {
-        self.x = Some(new_x);
-        self.y = Some(new_y);
-    }
-
-    pub fn is_task_complete(&self) -> bool {
+    pub fn update_position(&mut self, new_x: f32, new_y: f32) -> Result<(), &'static str> {
+        debug!(new_x, new_y);
         if let Some(t) = self.current_task {
-            if self.x.unwrap_or(0) == t.fin_x && self.y.unwrap_or(0) == t.fin_y {
-                return true;
-            }
-        }
-        false
-    }
+            self.x = Some(new_x);
+            self.y = Some(new_y);
 
-    pub fn update_status(&mut self, new_status: DroneStatus) {
-        self.status = new_status
+            debug!(self.x, self.y, "after update");
+
+            if self.x.unwrap_or(0.0) == t.fin_x && self.y.unwrap_or(0.0) == t.fin_y {
+                debug!(self.x, self.y, "check completion");
+                self.status = DroneStatus::COMPLETED
+            }
+            return Ok(());
+        } else {
+            return Err("no task assigned to this drone");
+        }
     }
 }

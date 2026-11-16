@@ -2,12 +2,12 @@ use std::{io, net::SocketAddr};
 
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
-    sync::mpsc::Sender,
+    sync::mpsc::{Sender, error::TrySendError},
     time::{Instant, timeout_at},
 };
 use tracing::{debug, info, warn};
 
-use crate::shared_state::SharedState;
+use crate::{helper::disconnect_client, shared_state::SharedState};
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct ProtocolMessage {
@@ -24,8 +24,8 @@ pub struct MsgReadError {
 }
 
 const VALID_MSG_TYPES: [&str; 13] = [
-    "TST ", "USR ", "ERR ", "MSG ", "MET ", "MAP ", "OBS ", "TSK ", "STT ", "POS ", "VEL ", "STT ",
-    "LST ",
+    "TST ", "USR ", "ERR ", "MSG ", "MET ", "MAP ", "OBS ", "TSK ", "STT ", "POS ", "VEL ", "LST ",
+    "INF ",
 ];
 pub const MAX_MSG_LENGTH: usize = 4096;
 
@@ -108,13 +108,14 @@ pub fn parse_message(length: usize, msg_buf: Vec<u8>) -> Result<ProtocolMessage,
     })
 }
 
+/// Build and send message to the client
 pub async fn send_msg(
     msg_type: &str,
     tx: &Sender<ProtocolMessage>,
     id: Option<u32>,
     msg: &str,
     state: &SharedState,
-) -> Result<(), &'static str> {
+) -> Result<(), String> {
     if msg_type == "ERR" {
         warn!(msg);
     }
@@ -123,16 +124,78 @@ pub async fn send_msg(
             debug!(msg_type, id, msg, "sent message");
             if let Err(e) = tx.send(m).await {
                 warn!("failed to send {} message: {:?}", msg_type, e);
-                return Err("failed to send message");
+                return Err("failed to send message".to_string());
             }
         }
         Err(e) => {
             warn!("failed to build {} message: {:?}", msg_type, e);
             state.metrics.lock().unwrap().add_error_event();
-            return Err("failed to build message");
+            return Err("failed to build message".to_string());
         }
     }
     Ok(())
+}
+
+/// Sends one message of `msg_type` to every registered client in `channel`,
+/// optionally skipping `exclude` (e.g. the sender).
+/// Returns how many clients the message was queued for.
+pub fn broadcast_msg(
+    state: &SharedState,
+    channel: &str,
+    exclude: Option<u64>,
+    msg_type: &str,
+    payload: String,
+) -> Result<usize, &'static str> {
+    let channel_exists = state
+        .available_channels
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|c| c == channel);
+    if !channel_exists {
+        return Err("invalid channel");
+    }
+
+    let template = build_message(msg_type, Some(0), payload).map_err(|e| {
+        warn!("failed to build {msg_type} broadcast: {e}");
+        "failed to build message"
+    })?;
+
+    let mut delivered = 0;
+    let mut dropped = 0;
+    let mut unresponsive: Vec<u64> = Vec::new();
+
+    {
+        let mut clients = state.clients.lock().unwrap();
+        for (&id, client) in clients.iter_mut() {
+            if exclude == Some(id) || !client.is_registered() || !client.in_channel(channel) {
+                continue;
+            }
+            let mut msg = template.clone();
+            msg.id = client.next_msg_id();
+
+            match client.tx().try_send(msg) {
+                Ok(()) => delivered += 1,
+                Err(TrySendError::Full(_)) => {
+                    warn!("client {id}'s channel is full, dropping {msg_type}");
+                    dropped += 1;
+                }
+                Err(TrySendError::Closed(_)) => unresponsive.push(id),
+            }
+        }
+    } // clients lock released here
+
+    if dropped > 0 {
+        let mut metrics = state.metrics.lock().unwrap();
+        for _ in 0..dropped {
+            metrics.add_error_event();
+        }
+    }
+    for id in unresponsive {
+        disconnect_client(state, id); // locks `clients` itself
+    }
+
+    Ok(delivered)
 }
 
 /// Reads exactly `buf.len()` bytes, giving up at `deadline` if one is given.

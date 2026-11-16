@@ -38,9 +38,9 @@ struct Args {
     #[arg(long, value_name = "PATH", default_value = DEFAULT_KEY_PATH)]
     key: PathBuf,
     #[arg(long, default_value= MAP_HEIGHT)]
-    map_height: u32,
+    map_height: f32,
     #[arg(long, default_value=MAP_WIDTH)]
-    map_width: u32,
+    map_width: f32,
 }
 
 /// Load the PEM certificate chain and private key and build a TLS acceptor from them.

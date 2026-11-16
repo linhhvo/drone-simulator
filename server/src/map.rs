@@ -9,25 +9,25 @@ use crate::{
 
 #[derive(Clone, Debug, Copy)]
 pub struct Obstacle {
-    pub x: u32,
-    pub y: u32,
+    pub x: f32,
+    pub y: f32,
 }
 
 pub struct Map {
-    pub height: u32,
-    pub width: u32,
+    pub height: f32,
+    pub width: f32,
     pub obstacles: Vec<Obstacle>,
     pub drones: Vec<Drone>,
 }
 
 impl Map {
-    pub fn new(h: u32, w: u32) -> Map {
+    pub fn new(h: f32, w: f32) -> Map {
         let mut i = 0;
         let mut obstacles: Vec<Obstacle> = Vec::new();
         while i < 5 {
             obstacles.push(Obstacle {
-                x: random_range(1..w),
-                y: random_range(1..h),
+                x: random_range(1.0..w),
+                y: random_range(1.0..h),
             });
             i += 1;
         }
@@ -40,7 +40,7 @@ impl Map {
         }
     }
 
-    pub fn add_obstacle(&mut self, x: u32, y: u32) {
+    pub fn add_obstacle(&mut self, x: f32, y: f32) {
         self.obstacles.push(Obstacle { x, y });
     }
 
@@ -52,7 +52,7 @@ impl Map {
 pub async fn initialize_map(
     tx: &Sender<ProtocolMessage>,
     state: &SharedState,
-) -> Result<(), &'static str> {
+) -> Result<(), String> {
     let (msg_payload, obstacles) = {
         let map = state.map.lock().unwrap();
         (

@@ -9,19 +9,19 @@ use crate::{protocol::ProtocolMessage, shared_state::SharedState};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Task {
-    pub start_x: u32,
-    pub start_y: u32,
-    pub fin_x: u32,
-    pub fin_y: u32,
+    pub start_x: f32,
+    pub start_y: f32,
+    pub fin_x: f32,
+    pub fin_y: f32,
 }
 
 impl Task {
-    pub fn new(map_height: u32, map_width: u32) -> Task {
+    pub fn new(map_height: f32, map_width: f32) -> Task {
         Task {
-            start_x: 1,
-            start_y: 1,
-            fin_x: random_range((map_width / 2)..map_width),
-            fin_y: random_range((map_height / 2)..map_height),
+            start_x: 1.0,
+            start_y: 1.0,
+            fin_x: random_range((map_width / 2.0)..map_width),
+            fin_y: random_range((map_height / 2.0)..map_height),
         }
     }
 }
