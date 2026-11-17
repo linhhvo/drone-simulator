@@ -60,9 +60,9 @@ impl Drone {
                 self.status = DroneStatus::COMPLETED;
                 self.current_task = None;
             }
-            return Ok(());
+            Ok(())
         } else {
-            return Err("no task assigned to this drone");
+            Err("no task assigned to this drone")
         }
     }
 }

@@ -191,11 +191,11 @@ where
     let removed_client = state.clients.lock_or_recover().remove(&client_id);
 
     // Send updated drone status to coordinator client
-    if let Some(c) = removed_client {
-        if let Some(d) = c.drone() {
-            let payload = format!("{} {:#?}", d.drone_id, DroneStatus::DISCONNECTED);
-            broadcast_msg(&state, "general", None, "STT", payload).ok();
-        }
+    if let Some(c) = removed_client
+        && let Some(d) = c.drone()
+    {
+        let payload = format!("{} {:#?}", d.drone_id, DroneStatus::DISCONNECTED);
+        broadcast_msg(&state, "general", None, "STT", payload).ok();
     }
     info!("Removed client {} from state", address);
     Ok(())

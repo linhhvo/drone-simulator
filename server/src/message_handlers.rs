@@ -62,16 +62,16 @@ pub async fn handle_usr(
             send_msg("USR", tx, Some(parsed_msg.id), &payload, state).await?;
 
             // check coordinator exists and send drone id to it
-            if let Some(cc_tx) = get_coordinator_client_tx(state) {
-                if let Some(d) = drone_id {
-                    let payload = format!("{} {:?}", d, DroneStatus::IDLE);
-                    if let Err(e) = send_msg("STT", &cc_tx, None, &payload, state).await {
-                        warn!("failed to send drone status to task coordinator: {e:?}");
-                    }
+            if let Some(cc_tx) = get_coordinator_client_tx(state)
+                && let Some(d) = drone_id
+            {
+                let payload = format!("{} {:?}", d, DroneStatus::IDLE);
+                if let Err(e) = send_msg("STT", &cc_tx, None, &payload, state).await {
+                    warn!("failed to send drone status to task coordinator: {e:?}");
                 }
             }
         }
-        Err(e) if e == "already registered" => {
+        Err("already registered") => {
             send_msg(
                 "ERR",
                 tx,

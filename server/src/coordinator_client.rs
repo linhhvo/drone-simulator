@@ -21,8 +21,8 @@ pub struct Task {
 impl Task {
     pub fn new(start_x: f32, start_y: f32, map_height: f32, map_width: f32) -> Task {
         Task {
-            start_x: start_x,
-            start_y: start_y,
+            start_x,
+            start_y,
             fin_x: random_range(1.0..map_width),
             fin_y: random_range(1.0..map_height),
         }
@@ -37,7 +37,7 @@ pub fn get_coordinator_client_id(state: &SharedState) -> Option<u64> {
     clients
         .iter()
         .find(|c| c.1.username().is_some_and(|n| n == COORD_USERNAME))
-        .map(|c| c.0.clone())
+        .map(|c| *c.0)
 }
 
 pub fn get_coordinator_client_tx(state: &SharedState) -> Option<Sender<ProtocolMessage>> {

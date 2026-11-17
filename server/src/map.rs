@@ -35,7 +35,7 @@ impl Map {
         Map {
             height: h,
             width: w,
-            obstacles: obstacles,
+            obstacles,
             drones: Vec::new(),
         }
     }

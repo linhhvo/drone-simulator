@@ -98,7 +98,7 @@ pub fn parse_message(length: usize, msg_buf: Vec<u8>) -> Result<ProtocolMessage,
         Err(e) => {
             return Err(MsgReadError {
                 request_msg_id: Some(id),
-                err: String::from(format!("cannot convert payload bytes to string: {}", e)),
+                err: format!("cannot convert payload bytes to string: {}", e),
             });
         }
     };
