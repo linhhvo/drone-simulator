@@ -20,6 +20,17 @@ pub struct Map {
     pub drones: Vec<Drone>,
 }
 
+pub const OBSTACLE_RADIUS: f32 = 2.0;
+
+/// the distance threshold for task completion is 0.5 from the finish coordinates
+/// so add a buffer area on top of the obstacle radius
+pub const FINISH_CLEARANCE: f32 = OBSTACLE_RADIUS + 1.0;
+
+/// Minimum distance between a finish point and any drone's current position on the map.
+pub const DRONE_CLEARANCE: f32 = 3.0;
+
+const MAX_ATTEMPTS: u32 = 100;
+
 impl Map {
     pub fn new(h: f32, w: f32) -> Map {
         let mut i = 0;
@@ -46,6 +57,35 @@ impl Map {
 
     pub fn add_drone(&mut self, drone: Drone) {
         self.drones.push(drone);
+    }
+
+    /// True if (x, y) is at least `clearance` away from every obstacle
+    pub fn is_free(&self, x: f32, y: f32, clearance: f32) -> bool {
+        self.obstacles.iter().all(|o| {
+            let (dx, dy) = (x - o.x, y - o.y);
+            dx * dx + dy * dy >= clearance * clearance
+        })
+    }
+
+    /// Pick a random position inside the map that is clear of all obstacles and of every spawn drones.
+    /// Returns None if no free spot is found within a bounded number of attempts
+    pub fn random_free_position(
+        &self,
+        obstacle_clearance: f32,
+        avoid: &[(f32, f32)],
+        avoid_clearance: f32,
+    ) -> Option<(f32, f32)> {
+        (0..MAX_ATTEMPTS).find_map(|_| {
+            let x = random_range(1.0..self.width);
+            let y = random_range(1.0..self.height);
+
+            let clear_of_drones = avoid.iter().all(|&(dx, dy)| {
+                let (ex, ey) = (x - dx, y - dy);
+                ex * ex + ey * ey >= avoid_clearance * avoid_clearance
+            });
+
+            (self.is_free(x, y, obstacle_clearance) && clear_of_drones).then_some((x, y))
+        })
     }
 }
 

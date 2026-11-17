@@ -8,3 +8,4 @@ pub mod message_handlers;
 pub mod metric;
 pub mod protocol;
 pub mod shared_state;
+pub mod validators;

@@ -7,6 +7,7 @@ use crate::{
     coordinator_client::{Task, get_coordinator_client_id, get_coordinator_client_tx},
     drone::DroneStatus,
     helper::{update_drone_position, validate_username},
+    map::{DRONE_CLEARANCE, FINISH_CLEARANCE},
     protocol::{ProtocolMessage, broadcast_msg, send_msg},
     shared_state::{LockExt, SharedState},
 };
@@ -100,7 +101,7 @@ pub async fn handle_msg(
     client_id: u64,
 ) -> Result<(), String> {
     // extract channel and content from payload
-    let parts: Vec<&str> = parsed_msg.payload.splitn(2, ' ').collect();
+    let parts: Vec<&str> = parsed_msg.payload.split_whitespace().collect();
     // if can't extract both channel and chat content from the payload, send ERR message to client
     if parts.len() < 2 {
         state.metrics.lock_or_recover().add_error_event();
@@ -172,7 +173,7 @@ pub async fn handle_tsk(
     };
 
     // get drone_id from message payload
-    let target_drone_id = parsed_msg.payload.split(' ').next().unwrap_or("");
+    let target_drone_id = parsed_msg.payload.split_whitespace().next().unwrap_or("");
     if target_drone_id.is_empty() {
         return send_msg(
             "ERR",
@@ -184,9 +185,30 @@ pub async fn handle_tsk(
         .await;
     }
 
-    let (map_height, map_width) = {
-        let map = state.map.lock_or_recover();
-        (map.height, map.width)
+    // Snapshot of where every drone currently is (including the target drone).
+    let avoid_positions: Vec<(f32, f32)> = state
+        .clients
+        .lock_or_recover()
+        .values()
+        .filter_map(|c| c.drone())
+        .flat_map(|d| std::iter::once((d.x, d.y)).chain(d.current_task.map(|t| (t.fin_x, t.fin_y))))
+        .collect();
+
+    let finish = state.map.lock_or_recover().random_free_position(
+        FINISH_CLEARANCE,
+        &avoid_positions,
+        DRONE_CLEARANCE,
+    );
+
+    let Some((fin_x, fin_y)) = finish else {
+        return send_msg(
+            "ERR",
+            tx,
+            Some(parsed_msg.id),
+            "could not find a free finish position",
+            state,
+        )
+        .await;
     };
 
     // Find the target drone's client, build a task starting at that drone's
@@ -201,7 +223,7 @@ pub async fn handle_tsk(
             None => Err("no client found for this drone id"),
             Some(c) => {
                 let (x, y) = c.drone().map(|d| (d.x, d.y)).unwrap_or((1.0, 1.0));
-                let task = Task::new(x, y, map_height, map_width);
+                let task = Task::new(x, y, fin_x, fin_y);
                 c.assign_task(task).map(|()| (c.tx(), task))
             }
         }
@@ -279,14 +301,29 @@ pub async fn handle_pos(
 ) -> Result<(), String> {
     let status = match update_drone_position(state, client_id, &parsed_msg.payload) {
         Ok(status) => status,
+        Err("no task assigned to this drone") => {
+            debug!("no task assigned");
+            DroneStatus::IDLE
+        }
         Err(e) => return send_msg("ERR", tx, Some(parsed_msg.id), e, state).await,
     };
 
     // Broadcast the position then the status change if the task finished
-    broadcast_msg(state, "general", None, "POS", parsed_msg.payload.clone()).ok();
+    broadcast_msg(
+        state,
+        "general",
+        Some(client_id),
+        "POS",
+        parsed_msg.payload.clone(),
+    )
+    .ok();
 
     if status == DroneStatus::COMPLETED {
-        let drone_id = parsed_msg.payload.split(' ').next().unwrap_or_default();
+        let drone_id = parsed_msg
+            .payload
+            .split_whitespace()
+            .next()
+            .unwrap_or_default();
         broadcast_msg(
             state,
             "general",

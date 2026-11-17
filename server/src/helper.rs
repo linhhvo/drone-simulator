@@ -77,11 +77,11 @@ pub fn validate_move_position(
     let map = state.map.lock_or_recover();
     let x: f32 = x_pos.parse().map_err(|_| "invalid position x value")?;
     let y: f32 = y_pos.parse().map_err(|_| "invalid position y value")?;
-    if x < 1.0 || x > map.width {
+    if !(1.0..=map.width).contains(&x) {
         return Err("x is out of map bound");
     }
 
-    if y < 1.0 || y > map.height {
+    if !(1.0..=map.height).contains(&y) {
         return Err("y is out of map bound");
     }
 
@@ -100,7 +100,7 @@ pub fn update_drone_position(
     client_id: u64,
     pos_payload: &str,
 ) -> Result<DroneStatus, &'static str> {
-    let parts: Vec<&str> = pos_payload.splitn(5, ' ').collect();
+    let parts: Vec<&str> = pos_payload.split_whitespace().collect();
     // send ERR message to client if missing any payload component
     if parts.len() < 5 {
         state.metrics.lock_or_recover().add_error_event();

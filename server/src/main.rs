@@ -10,6 +10,7 @@ use clap::Parser;
 use server::{
     client_task::client_task,
     shared_state::{LockExt, SharedState},
+    validators::map_size_in_range,
 };
 use tokio::{net::TcpListener, task, time::timeout};
 use tokio_rustls::{
@@ -40,9 +41,9 @@ struct Args {
     cert: PathBuf,
     #[arg(long, value_name = "PATH", default_value = DEFAULT_KEY_PATH)]
     key: PathBuf,
-    #[arg(long, default_value= MAP_HEIGHT)]
+    #[arg(long, default_value= MAP_HEIGHT, value_parser=map_size_in_range)]
     map_height: f32,
-    #[arg(long, default_value=MAP_WIDTH)]
+    #[arg(long, default_value=MAP_WIDTH, value_parser=map_size_in_range)]
     map_width: f32,
 }
 
@@ -90,7 +91,7 @@ async fn main() -> Result<()> {
     let args = Args::parse();
 
     // set up tracing for logging
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("debug"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
     tracing_subscriber::fmt()
         .with_env_filter(filter)

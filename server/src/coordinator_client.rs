@@ -2,7 +2,6 @@
 // generate a random task
 // assign task to an idle drone
 
-use rand::random_range;
 use tokio::sync::mpsc::Sender;
 
 use crate::{
@@ -19,12 +18,12 @@ pub struct Task {
 }
 
 impl Task {
-    pub fn new(start_x: f32, start_y: f32, map_height: f32, map_width: f32) -> Task {
+    pub fn new(start_x: f32, start_y: f32, fin_x: f32, fin_y: f32) -> Task {
         Task {
             start_x,
             start_y,
-            fin_x: random_range(1.0..map_width),
-            fin_y: random_range(1.0..map_height),
+            fin_x,
+            fin_y,
         }
     }
 }
