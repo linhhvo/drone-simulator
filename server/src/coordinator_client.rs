@@ -5,7 +5,10 @@
 use rand::random_range;
 use tokio::sync::mpsc::Sender;
 
-use crate::{protocol::ProtocolMessage, shared_state::SharedState};
+use crate::{
+    protocol::ProtocolMessage,
+    shared_state::{LockExt, SharedState},
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Task {
@@ -29,7 +32,7 @@ impl Task {
 pub const COORD_USERNAME: &str = "coordinator";
 
 pub fn get_coordinator_client_id(state: &SharedState) -> Option<u64> {
-    let clients = state.clients.lock().unwrap();
+    let clients = state.clients.lock_or_recover();
 
     clients
         .iter()
@@ -38,7 +41,7 @@ pub fn get_coordinator_client_id(state: &SharedState) -> Option<u64> {
 }
 
 pub fn get_coordinator_client_tx(state: &SharedState) -> Option<Sender<ProtocolMessage>> {
-    let clients = state.clients.lock().unwrap();
+    let clients = state.clients.lock_or_recover();
 
     clients
         .iter()

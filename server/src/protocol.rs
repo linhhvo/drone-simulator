@@ -7,7 +7,10 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use crate::{helper::disconnect_client, shared_state::SharedState};
+use crate::{
+    helper::disconnect_client,
+    shared_state::{LockExt, SharedState},
+};
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct ProtocolMessage {
@@ -129,7 +132,7 @@ pub async fn send_msg(
         }
         Err(e) => {
             warn!("failed to build {} message: {:?}", msg_type, e);
-            state.metrics.lock().unwrap().add_error_event();
+            state.metrics.lock_or_recover().add_error_event();
             return Err("failed to build message".to_string());
         }
     }
@@ -148,8 +151,7 @@ pub fn broadcast_msg(
 ) -> Result<usize, &'static str> {
     let channel_exists = state
         .available_channels
-        .lock()
-        .unwrap()
+        .lock_or_recover()
         .iter()
         .any(|c| c == channel);
     if !channel_exists {
@@ -166,7 +168,7 @@ pub fn broadcast_msg(
     let mut unresponsive: Vec<u64> = Vec::new();
 
     {
-        let mut clients = state.clients.lock().unwrap();
+        let mut clients = state.clients.lock_or_recover();
         for (&id, client) in clients.iter_mut() {
             if exclude == Some(id) || !client.is_registered() || !client.in_channel(channel) {
                 continue;
@@ -186,7 +188,7 @@ pub fn broadcast_msg(
     } // clients lock released here
 
     if dropped > 0 {
-        let mut metrics = state.metrics.lock().unwrap();
+        let mut metrics = state.metrics.lock_or_recover();
         for _ in 0..dropped {
             metrics.add_error_event();
         }
@@ -214,7 +216,7 @@ pub async fn read_part<R: AsyncRead + Unpin>(
             Ok(r) => r,
             Err(_) => {
                 warn!("timed out waiting for the rest of a message from {address}");
-                state.metrics.lock().unwrap().add_error_event();
+                state.metrics.lock_or_recover().add_error_event();
                 return false;
             }
         },
@@ -229,12 +231,12 @@ pub async fn read_part<R: AsyncRead + Unpin>(
         }
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
             warn!("Client {address} disconnected in the middle of a message");
-            state.metrics.lock().unwrap().add_error_event();
+            state.metrics.lock_or_recover().add_error_event();
             false
         }
         Err(e) => {
             warn!("Error reading from client {address}: {e:?}");
-            state.metrics.lock().unwrap().add_error_event();
+            state.metrics.lock_or_recover().add_error_event();
             false
         }
     }

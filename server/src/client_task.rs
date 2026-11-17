@@ -20,7 +20,7 @@ use crate::{
     protocol::{
         MAX_MSG_LENGTH, ProtocolMessage, broadcast_msg, parse_message, read_part, send_msg,
     },
-    shared_state::SharedState,
+    shared_state::{LockExt, SharedState},
 };
 
 pub async fn client_task<S>(
@@ -35,7 +35,7 @@ where
     let (tx, mut rx) = mpsc::channel::<ProtocolMessage>(64);
     let client = Client::new(tx.clone(), address);
     let cancel = client.cancel_token();
-    state.clients.lock().unwrap().insert(client_id, client);
+    state.clients.lock_or_recover().insert(client_id, client);
 
     let (mut read_half, mut write_half) = tokio::io::split(socket);
 
@@ -52,7 +52,7 @@ where
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => {
                     warn!("failed to send message to client: {:?}", e);
-                    state_for_writer.metrics.lock().unwrap().add_error_event();
+                    state_for_writer.metrics.lock_or_recover().add_error_event();
                     break;
                 }
                 Err(_) => {
@@ -69,8 +69,8 @@ where
 
     // send map info to client upon connection
     if initialize_map(&tx, &state).await.is_err() {
-        state.metrics.lock().unwrap().add_error_event();
-        state.clients.lock().unwrap().remove(&client_id);
+        state.metrics.lock_or_recover().add_error_event();
+        state.clients.lock_or_recover().remove(&client_id);
         info!("Removed client {} from state", address);
         return Ok(());
     }
@@ -119,7 +119,7 @@ where
         // If length is outside of bound [12, protocol::MAX_MSG_LENGTH], write ERR message to client
         if !(12..=MAX_MSG_LENGTH).contains(&msg_len) {
             warn!(msg_len, "invalid message length");
-            state.metrics.lock().unwrap().add_error_event();
+            state.metrics.lock_or_recover().add_error_event();
 
             // ignore Err sent from send_err because this branch is breaking out of the read loop anyway
             send_msg("ERR", &tx, None, "invalid message length", &state)
@@ -144,12 +144,12 @@ where
 
         let parsed_msg = match parse_message(msg_len, msg_buf[..msg_len].to_vec()) {
             Ok(m) => {
-                state.metrics.lock().unwrap().add_message();
+                state.metrics.lock_or_recover().add_message();
                 m
             }
             Err(e) => {
                 warn!("failed to parse message: {:?}", e.err);
-                state.metrics.lock().unwrap().add_error_event();
+                state.metrics.lock_or_recover().add_error_event();
 
                 send_msg("ERR", &tx, e.request_msg_id, e.err.as_str(), &state)
                     .await
@@ -188,7 +188,7 @@ where
     } // end of read loop
 
     // Drop client connection
-    let removed_client = state.clients.lock().unwrap().remove(&client_id);
+    let removed_client = state.clients.lock_or_recover().remove(&client_id);
 
     // Send updated drone status to coordinator client
     if let Some(c) = removed_client {

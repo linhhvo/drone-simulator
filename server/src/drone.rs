@@ -13,9 +13,10 @@ const FINISH_THRESHOLD: f32 = 0.5;
 #[derive(Debug, Copy, Clone)]
 pub struct Drone {
     pub drone_id: u32,
-    pub x: Option<f32>,
-    pub y: Option<f32>,
-    pub velocity: u32,
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
     pub status: DroneStatus,
     pub current_task: Option<Task>,
 }
@@ -24,9 +25,10 @@ impl Drone {
     pub fn new(id: u32) -> Drone {
         Drone {
             drone_id: id,
-            x: Some(1.0),
-            y: Some(1.0),
-            velocity: 0,
+            x: 1.0,
+            y: 1.0,
+            vx: 0.0,
+            vy: 0.0,
             status: DroneStatus::IDLE,
             current_task: None,
         }
@@ -34,18 +36,26 @@ impl Drone {
 
     pub fn assign_task(&mut self, task: Task) {
         self.current_task = Some(task);
-        self.x = Some(task.start_x);
-        self.y = Some(task.start_y);
+        self.x = task.start_x;
+        self.y = task.start_y;
         self.status = DroneStatus::STARTED
     }
 
-    pub fn update_position(&mut self, new_x: f32, new_y: f32) -> Result<(), &'static str> {
+    pub fn update_position(
+        &mut self,
+        new_x: f32,
+        new_y: f32,
+        new_vx: f32,
+        new_vy: f32,
+    ) -> Result<(), &'static str> {
         if let Some(t) = self.current_task {
-            self.x = Some(new_x);
-            self.y = Some(new_y);
+            self.x = new_x;
+            self.y = new_y;
+            self.vx = new_vx;
+            self.vy = new_vy;
 
-            if (self.x.unwrap_or(0.0) - t.fin_x).abs() < FINISH_THRESHOLD
-                && (self.y.unwrap_or(0.0) - t.fin_y).abs() < FINISH_THRESHOLD
+            if (self.x - t.fin_x).abs() < FINISH_THRESHOLD
+                && (self.y - t.fin_y).abs() < FINISH_THRESHOLD
             {
                 self.status = DroneStatus::COMPLETED;
                 self.current_task = None;

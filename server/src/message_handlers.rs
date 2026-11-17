@@ -6,9 +6,9 @@ use tracing::{debug, warn};
 use crate::{
     coordinator_client::{Task, get_coordinator_client_id, get_coordinator_client_tx},
     drone::DroneStatus,
-    helper::{check_username, update_drone_position},
+    helper::{update_drone_position, validate_username},
     protocol::{ProtocolMessage, broadcast_msg, send_msg},
-    shared_state::SharedState,
+    shared_state::{LockExt, SharedState},
 };
 
 pub async fn handle_tst(
@@ -29,8 +29,7 @@ pub async fn handle_met(
 ) -> Result<(), String> {
     let metrics_json = state
         .metrics
-        .lock()
-        .unwrap()
+        .lock_or_recover()
         .to_string()
         .map_err(|e| e.to_string())?;
     return send_msg("MET", tx, Some(parsed_msg.id), metrics_json.as_str(), state).await;
@@ -44,7 +43,7 @@ pub async fn handle_usr(
     client_id: u64,
 ) -> Result<(), String> {
     if parsed_msg.payload.is_empty() {
-        state.metrics.lock().unwrap().add_error_event();
+        state.metrics.lock_or_recover().add_error_event();
         return send_msg(
             "ERR",
             tx,
@@ -55,7 +54,7 @@ pub async fn handle_usr(
         .await;
     }
 
-    let result = check_username(state, client_id, parsed_msg.payload.clone());
+    let result = validate_username(state, client_id, parsed_msg.payload.clone());
 
     match result {
         Ok(drone_id) => {
@@ -83,7 +82,7 @@ pub async fn handle_usr(
             .await?
         }
         Err(e) => {
-            state.metrics.lock().unwrap().add_error_event();
+            state.metrics.lock_or_recover().add_error_event();
             send_msg("ERR", tx, Some(parsed_msg.id), e, state)
                 .await
                 .ok();
@@ -104,7 +103,7 @@ pub async fn handle_msg(
     let parts: Vec<&str> = parsed_msg.payload.splitn(2, ' ').collect();
     // if can't extract both channel and chat content from the payload, send ERR message to client
     if parts.len() < 2 {
-        state.metrics.lock().unwrap().add_error_event();
+        state.metrics.lock_or_recover().add_error_event();
         warn!("missing information in payload");
         return send_msg("ERR", tx, Some(parsed_msg.id), "missing information in payload -- payload format should be <channel_name> <chat_content>", state).await;
     }
@@ -114,8 +113,7 @@ pub async fn handle_msg(
 
     let sender = state
         .clients
-        .lock()
-        .unwrap()
+        .lock_or_recover()
         .get(&client_id)
         .and_then(|c| c.username());
     let Some(sender) = sender else {
@@ -136,7 +134,7 @@ pub async fn handle_msg(
         "MSG",
         format!("{sender} {channel} {content}"),
     ) {
-        state.metrics.lock().unwrap().add_error_event();
+        state.metrics.lock_or_recover().add_error_event();
         return send_msg("ERR", tx, Some(parsed_msg.id), e, state).await;
     }
     Ok(())
@@ -187,14 +185,14 @@ pub async fn handle_tsk(
     }
 
     let (map_height, map_width) = {
-        let map = state.map.lock().unwrap();
+        let map = state.map.lock_or_recover();
         (map.height, map.width)
     };
 
     // Find the target drone's client, build a task starting at that drone's
     // current position, and assign it, all under a single lock.
     let assigned = {
-        let mut clients = state.clients.lock().unwrap();
+        let mut clients = state.clients.lock_or_recover();
         let target_client = clients.values_mut().find(|c| {
             c.drone()
                 .is_some_and(|d| d.drone_id.to_string() == target_drone_id)
@@ -202,10 +200,7 @@ pub async fn handle_tsk(
         match target_client {
             None => Err("no client found for this drone id"),
             Some(c) => {
-                let (x, y) = c
-                    .drone()
-                    .map(|d| (d.x.unwrap_or(1.0), d.y.unwrap_or(1.0)))
-                    .unwrap_or((1.0, 1.0));
+                let (x, y) = c.drone().map(|d| (d.x, d.y)).unwrap_or((1.0, 1.0));
                 let task = Task::new(x, y, map_height, map_width);
                 c.assign_task(task).map(|()| (c.tx(), task))
             }
@@ -261,7 +256,7 @@ pub async fn handle_lst(
     tx: &Sender<ProtocolMessage>,
 ) -> Result<(), String> {
     let mut drones: HashMap<u32, DroneStatus> = HashMap::new();
-    for client in state.clients.lock().unwrap().values() {
+    for client in state.clients.lock_or_recover().values() {
         if let Some(d) = client.drone() {
             drones.insert(d.drone_id, d.status);
         }
@@ -304,9 +299,9 @@ pub async fn handle_pos(
     Ok(())
 }
 
-/// output drone state for server --- not an official message type
+/// output drone state for server --- not an official message type --- ignore any error/bad practice in this function
 pub async fn handle_inf(state: &SharedState, parsed_msg: ProtocolMessage) -> Result<(), String> {
-    let clients = state.clients.lock().unwrap();
+    let clients = state.clients.lock_or_recover();
     let drone = clients
         .values()
         .find(|c| c.drone().unwrap().drone_id.to_string() == parsed_msg.payload)

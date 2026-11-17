@@ -1,12 +1,28 @@
 use std::{
     collections::HashMap,
     sync::{
-        Mutex,
+        Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU32, AtomicU64},
     },
 };
 
+use tracing::error;
+
 use crate::{client::Client, map::Map, metric::Metric};
+
+pub trait LockExt<T> {
+    fn lock_or_recover(&self) -> MutexGuard<'_, T>;
+}
+
+impl<T> LockExt<T> for Mutex<T> {
+    fn lock_or_recover(&self) -> MutexGuard<'_, T> {
+        self.lock()
+            .unwrap_or_else(|poisoned: PoisonError<MutexGuard<'_, T>>| {
+                error!("mutex was poisoned by a panicking task, recovering");
+                poisoned.into_inner()
+            })
+    }
+}
 
 pub struct SharedState {
     pub next_client_id: AtomicU64,

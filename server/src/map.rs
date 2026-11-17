@@ -4,7 +4,7 @@ use tokio::sync::mpsc::Sender;
 use crate::{
     drone::Drone,
     protocol::{ProtocolMessage, send_msg},
-    shared_state::SharedState,
+    shared_state::{LockExt, SharedState},
 };
 
 #[derive(Clone, Debug, Copy)]
@@ -26,8 +26,8 @@ impl Map {
         let mut obstacles: Vec<Obstacle> = Vec::new();
         while i < 5 {
             obstacles.push(Obstacle {
-                x: random_range(1.0..w),
-                y: random_range(1.0..h),
+                x: random_range(2.0..w),
+                y: random_range(2.0..h),
             });
             i += 1;
         }
@@ -54,7 +54,7 @@ pub async fn initialize_map(
     state: &SharedState,
 ) -> Result<(), String> {
     let (msg_payload, obstacles) = {
-        let map = state.map.lock().unwrap();
+        let map = state.map.lock_or_recover();
         (
             format!("{} {} {}", map.height, map.width, map.obstacles.len()),
             map.obstacles.clone(),

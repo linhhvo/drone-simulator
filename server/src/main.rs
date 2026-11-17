@@ -7,7 +7,10 @@ use std::{
 };
 
 use clap::Parser;
-use server::{client_task::client_task, shared_state::SharedState};
+use server::{
+    client_task::client_task,
+    shared_state::{LockExt, SharedState},
+};
 use tokio::{net::TcpListener, task, time::timeout};
 use tokio_rustls::{
     TlsAcceptor,
@@ -113,7 +116,7 @@ async fn main() -> Result<()> {
         Err(e) => {
             error!("failed to set up TLS: {e}");
             info!("shutting down...");
-            shared_state.metrics.lock().unwrap().add_error_event();
+            shared_state.metrics.lock_or_recover().add_error_event();
             return Err(e);
         }
     };
@@ -123,7 +126,7 @@ async fn main() -> Result<()> {
         Err(e) => {
             error!("failed to bind to address {address}");
             info!("shutting down...");
-            shared_state.metrics.lock().unwrap().add_error_event();
+            shared_state.metrics.lock_or_recover().add_error_event();
             return Err(e);
         }
     };
@@ -141,7 +144,7 @@ async fn main() -> Result<()> {
             }
             Err(e) => {
                 error!("failed to accept connection from client: {:?}", e);
-                shared_state.metrics.lock().unwrap().add_error_event();
+                shared_state.metrics.lock_or_recover().add_error_event();
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
@@ -157,12 +160,12 @@ async fn main() -> Result<()> {
                 Ok(Ok(s)) => s,
                 Ok(Err(e)) => {
                     warn!("TLS handshake with {addr} failed: {e}");
-                    state.metrics.lock().unwrap().add_error_event();
+                    state.metrics.lock_or_recover().add_error_event();
                     return;
                 }
                 Err(_) => {
                     warn!("TLS handshake with {addr} timed out");
-                    state.metrics.lock().unwrap().add_error_event();
+                    state.metrics.lock_or_recover().add_error_event();
                     return;
                 }
             };
@@ -170,7 +173,7 @@ async fn main() -> Result<()> {
             let client_id = state
                 .next_client_id
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            state.metrics.lock().unwrap().add_connection();
+            state.metrics.lock_or_recover().add_connection();
 
             if let Err(e) = client_task(client_id, state, tls_stream, addr).await {
                 warn!("client task for {addr} ended with error: {e:?}");

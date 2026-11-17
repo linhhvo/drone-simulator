@@ -2,15 +2,20 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use tracing::warn;
 
-use crate::{coordinator_client::COORD_USERNAME, drone::DroneStatus, shared_state::SharedState};
+use crate::{
+    coordinator_client::COORD_USERNAME,
+    drone::DroneStatus,
+    shared_state::{LockExt, SharedState},
+};
 
 /// Check if username in request USR message is available and register if username is available
-pub fn check_username(
+/// Returns the ID of the client's newly assigned drone
+pub fn validate_username(
     state: &SharedState,
     client_id: u64,
     payload: String,
 ) -> core::result::Result<Option<u32>, &'static str> {
-    let mut clients = state.clients.lock().unwrap();
+    let mut clients = state.clients.lock_or_recover();
     let username_taken = clients
         .values()
         .any(|c| c.username().as_deref() == Some(payload.as_str()));
@@ -41,19 +46,19 @@ pub fn check_username(
 
 /// Drop client connection when server cannot send message via the client's channel
 pub fn disconnect_client(state: &SharedState, client_id: u64) {
-    if let Some(client) = state.clients.lock().unwrap().get(&client_id) {
+    if let Some(client) = state.clients.lock_or_recover().get(&client_id) {
         warn!("force disconnecting client {}", client.address());
         client.disconnect();
     }
 }
 
 /// Verify that the client sending message is connected, has a drone assigned to it and is trying to update position for its own drone
-pub fn check_drone(
+pub fn validate_drone(
     state: &SharedState,
     client_id: u64,
     target_drone_id: &str,
 ) -> core::result::Result<(), &'static str> {
-    let clients = state.clients.lock().unwrap();
+    let clients = state.clients.lock_or_recover();
     // check that this client's drone is available and has an assigned task
     let client = clients.get(&client_id).ok_or("client not found")?;
     let drone = client.drone().ok_or("no drone assigned to this client")?;
@@ -64,14 +69,14 @@ pub fn check_drone(
 }
 
 // Verify that the updated position coordinates are valid type and are within map bound
-pub fn check_move_position(
+pub fn validate_move_position(
     state: &SharedState,
     x_pos: &str,
     y_pos: &str,
 ) -> core::result::Result<(f32, f32), &'static str> {
-    let map = state.map.lock().unwrap();
-    let x: f32 = x_pos.parse().map_err(|_| "invalid x value")?;
-    let y: f32 = y_pos.parse().map_err(|_| "invalid y value")?;
+    let map = state.map.lock_or_recover();
+    let x: f32 = x_pos.parse().map_err(|_| "invalid position x value")?;
+    let y: f32 = y_pos.parse().map_err(|_| "invalid position y value")?;
     if x < 1.0 || x > map.width {
         return Err("x is out of map bound");
     }
@@ -83,26 +88,34 @@ pub fn check_move_position(
     Ok((x, y))
 }
 
+//TODO: update validation
+pub fn validate_velocity(x_vel: &str, y_vel: &str) -> Result<(f32, f32), &'static str> {
+    let x: f32 = x_vel.parse().map_err(|_| "invalid velocity x value")?;
+    let y: f32 = y_vel.parse().map_err(|_| "invalid velocity y value")?;
+    Ok((x, y))
+}
+
 pub fn update_drone_position(
     state: &SharedState,
     client_id: u64,
     pos_payload: &str,
 ) -> Result<DroneStatus, &'static str> {
-    let parts: Vec<&str> = pos_payload.splitn(3, ' ').collect();
+    let parts: Vec<&str> = pos_payload.splitn(5, ' ').collect();
     // send ERR message to client if missing any payload component
-    if parts.len() < 3 {
-        state.metrics.lock().unwrap().add_error_event();
+    if parts.len() < 5 {
+        state.metrics.lock_or_recover().add_error_event();
         warn!("missing information in payload");
         return Err(
-            "missing information in payload -- payload format should be <drone_id> <x_position> <y_position>",
+            "missing information in payload -- payload format should be <drone_id> <position_x> <position_y> <velocity_x> <velocity_y>",
         );
     }
 
     // verify that the new position coordinates are valid numbers and within map bound
-    let (new_x, new_y) = check_move_position(state, parts[1], parts[2])?;
+    let (new_x, new_y) = validate_move_position(state, parts[1], parts[2])?;
+    let (new_vx, new_vy) = validate_velocity(parts[3], parts[4])?;
 
     // verify that the client is updating position for its own drone
-    let mut clients = state.clients.lock().unwrap();
+    let mut clients = state.clients.lock_or_recover();
     let client = clients.get_mut(&client_id).ok_or("client not found")?;
     let d = client
         .drone_mut()
@@ -112,7 +125,7 @@ pub fn update_drone_position(
         return Err("invalid drone");
     }
     // update drone's position and update status if the assigned task is completed
-    d.update_position(new_x, new_y)?;
+    d.update_position(new_x, new_y, new_vx, new_vy)?;
 
     Ok(d.status)
 }
