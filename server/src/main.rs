@@ -12,7 +12,11 @@ use server::{
     shared_state::{LockExt, SharedState},
     validators::map_size_in_range,
 };
-use tokio::{net::TcpListener, task, time::timeout};
+use tokio::{
+    net::{TcpListener, UdpSocket},
+    task,
+    time::timeout,
+};
 use tokio_rustls::{
     TlsAcceptor,
     rustls::{
@@ -91,7 +95,7 @@ async fn main() -> Result<()> {
     let args = Args::parse();
 
     // set up tracing for logging
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("debug"));
 
     tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -131,6 +135,10 @@ async fn main() -> Result<()> {
             return Err(e);
         }
     };
+
+    let udp = Arc::new(UdpSocket::bind(address).await?);
+    let _ = shared_state.udp_socket.set(Arc::clone(&udp));
+    task::spawn(server::udp::udp_task(udp, Arc::clone(&shared_state)));
 
     loop {
         debug!("waiting for connection...");

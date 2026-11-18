@@ -34,7 +34,7 @@ where
 {
     let (tx, mut rx) = mpsc::channel::<ProtocolMessage>(64);
     let client = Client::new(tx.clone(), address);
-    let cancel = client.cancel_token();
+    let cancel = client.cancel_token.clone();
     state.clients.lock_or_recover().insert(client_id, client);
 
     let (mut read_half, mut write_half) = tokio::io::split(socket);
@@ -173,7 +173,7 @@ where
             "MSG" => handle_msg(&state, parsed_msg, &tx, client_id).await,
             "TSK" => handle_tsk(&state, parsed_msg, &tx, client_id).await,
             "LST" => handle_lst(&state, parsed_msg, &tx).await,
-            "POS" => handle_pos(&state, parsed_msg, &tx, client_id).await,
+            "POS" => handle_pos(&state, parsed_msg, Some(&tx), client_id).await,
             //temp message
             "INF" => handle_inf(&state, parsed_msg).await,
             _ => {
@@ -192,7 +192,7 @@ where
 
     // Send updated drone status to coordinator client
     if let Some(c) = removed_client
-        && let Some(d) = c.drone()
+        && let Some(d) = c.drone
     {
         let payload = format!("{} {:#?}", d.drone_id, DroneStatus::DISCONNECTED);
         broadcast_msg(&state, "general", None, "STT", payload).ok();

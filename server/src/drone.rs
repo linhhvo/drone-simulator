@@ -20,6 +20,7 @@ pub struct Drone {
     pub vy: f32,
     pub status: DroneStatus,
     pub current_task: Option<Task>,
+    pub udp_seq: u32,
 }
 
 impl Drone {
@@ -32,6 +33,7 @@ impl Drone {
             vy: 0.0,
             status: DroneStatus::IDLE,
             current_task: None,
+            udp_seq: 0,
         }
     }
 
@@ -49,6 +51,7 @@ impl Drone {
         new_vx: f32,
         new_vy: f32,
     ) -> Result<(), &'static str> {
+        self.udp_seq = self.udp_seq.wrapping_add(1);
         if let Some(t) = self.current_task {
             self.x = new_x;
             self.y = new_y;

@@ -26,8 +26,9 @@ pub struct MsgReadError {
     pub err: String,
 }
 
-const VALID_MSG_TYPES: [&str; 12] = [
+const VALID_MSG_TYPES: [&str; 13] = [
     "TST ", "USR ", "ERR ", "MSG ", "MET ", "MAP ", "OBS ", "TSK ", "STT ", "POS ", "LST ", "INF ",
+    "UDP ",
 ];
 pub const MAX_MSG_LENGTH: usize = 4096;
 
@@ -147,7 +148,7 @@ pub fn broadcast_msg(
     exclude: Option<u64>,
     msg_type: &str,
     payload: String,
-) -> Result<usize, &'static str> {
+) -> Result<(), &'static str> {
     let channel_exists = state
         .available_channels
         .lock_or_recover()
@@ -162,7 +163,6 @@ pub fn broadcast_msg(
         "failed to build message"
     })?;
 
-    let mut delivered = 0;
     let mut dropped = 0;
     let mut unresponsive: Vec<u64> = Vec::new();
 
@@ -176,7 +176,7 @@ pub fn broadcast_msg(
             msg.id = client.next_msg_id();
 
             match client.tx().try_send(msg) {
-                Ok(()) => delivered += 1,
+                Ok(()) => {}
                 Err(TrySendError::Full(_)) => {
                     warn!("client {id}'s channel is full, dropping {msg_type}");
                     dropped += 1;
@@ -184,7 +184,7 @@ pub fn broadcast_msg(
                 Err(TrySendError::Closed(_)) => unresponsive.push(id),
             }
         }
-    } // clients lock released here
+    }
 
     if dropped > 0 {
         let mut metrics = state.metrics.lock_or_recover();
@@ -193,10 +193,10 @@ pub fn broadcast_msg(
         }
     }
     for id in unresponsive {
-        disconnect_client(state, id); // locks `clients` itself
+        disconnect_client(state, id);
     }
 
-    Ok(delivered)
+    Ok(())
 }
 
 /// Reads exactly `buf.len()` bytes, giving up at `deadline` if one is given.

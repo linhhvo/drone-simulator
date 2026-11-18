@@ -1,5 +1,10 @@
 use crate::{coordinator_client::Task, drone::Drone, protocol::ProtocolMessage};
-use std::{io, net::SocketAddr};
+use std::{
+    io,
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
+use stdrandom::random_u64;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
@@ -7,12 +12,16 @@ use tracing::debug;
 #[derive(Debug)]
 pub struct Client {
     tx: mpsc::Sender<ProtocolMessage>,
-    address: SocketAddr,
-    cancel: CancellationToken,
+    pub address: SocketAddr,
+    pub cancel_token: CancellationToken,
     username: Option<String>,
     channels: Vec<String>,
     message_id: u32,
-    drone: Option<Drone>,
+    pub drone: Option<Drone>,
+    pub udp_token: u64,
+    pub udp_address: Option<SocketAddr>,
+    pub last_udp_seq: Option<u32>,
+    pub udp_last_seen: Option<Instant>,
 }
 
 impl Client {
@@ -20,11 +29,15 @@ impl Client {
         Client {
             tx,
             address,
-            cancel: CancellationToken::new(),
+            cancel_token: CancellationToken::new(),
             username: None,
             channels: Vec::new(),
             message_id: 0,
             drone: None,
+            udp_token: random_u64(),
+            udp_address: None,
+            last_udp_seq: None,
+            udp_last_seen: None,
         }
     }
 
@@ -32,33 +45,13 @@ impl Client {
         self.tx.clone()
     }
 
-    pub fn address(&self) -> SocketAddr {
-        self.address
-    }
-
-    pub fn cancel_token(&self) -> CancellationToken {
-        self.cancel.clone()
-    }
-
-    /// Shut down this client's tasks
-    pub fn disconnect(&self) {
-        self.cancel.cancel();
-    }
-
     pub fn username(&self) -> Option<String> {
         self.username.clone()
     }
 
-    pub fn channels(&self) -> Vec<String> {
-        self.channels.clone()
-    }
-
-    pub fn drone(&self) -> Option<&Drone> {
-        self.drone.as_ref()
-    }
-
-    pub fn drone_mut(&mut self) -> Option<&mut Drone> {
-        self.drone.as_mut()
+    /// Shut down this client's tasks
+    pub fn disconnect(&self) {
+        self.cancel_token.cancel();
     }
 
     pub fn register_user(
@@ -117,5 +110,23 @@ impl Client {
             "client info"
         );
         Ok(())
+    }
+
+    pub fn accept_udp_seq(&mut self, seq: u32) -> bool {
+        if let Some(ls) = self.last_udp_seq
+            && (seq.wrapping_sub(ls) <= 0)
+        {
+            false
+        } else {
+            self.last_udp_seq = Some(seq);
+            true
+        }
+    }
+    /// The UDP address, but only if it was heard from within `max_age`.
+    pub fn live_udp_addr(&self, max_age: Duration) -> Option<SocketAddr> {
+        match (self.udp_address, self.udp_last_seen) {
+            (Some(a), Some(t)) if t.elapsed() <= max_age => Some(a),
+            _ => None,
+        }
     }
 }

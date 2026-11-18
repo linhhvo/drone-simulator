@@ -1,11 +1,12 @@
 use std::{
     collections::HashMap,
     sync::{
-        Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicU32, AtomicU64},
     },
 };
 
+use tokio::net::UdpSocket;
 use tracing::error;
 
 use crate::{client::Client, map::Map, metric::Metric};
@@ -31,6 +32,7 @@ pub struct SharedState {
     pub available_channels: Mutex<Vec<String>>,
     pub map: Mutex<Map>,
     pub next_drone_id: AtomicU32,
+    pub udp_socket: OnceLock<Arc<UdpSocket>>, // OnceLock is used to allow UDP socket to be assigned later after SharedState instance has already been initialized
 }
 
 impl SharedState {
@@ -42,6 +44,7 @@ impl SharedState {
             available_channels: Mutex::new(vec!["general".to_string()]),
             map: Mutex::new(Map::new(map_height, map_width)),
             next_drone_id: AtomicU32::new(1),
+            udp_socket: OnceLock::new(),
         }
     }
 }
