@@ -9,6 +9,7 @@ pub enum DroneStatus {
 }
 
 const FINISH_THRESHOLD: f32 = 0.5;
+pub const MAX_DRONE_SPEED: f32 = 20.0; // this should be in sync with client speed
 
 #[derive(Debug, Copy, Clone)]
 pub struct Drone {
@@ -54,8 +55,8 @@ impl Drone {
             self.vx = new_vx;
             self.vy = new_vy;
 
-            if (self.x - t.fin_x).abs() < FINISH_THRESHOLD
-                && (self.y - t.fin_y).abs() < FINISH_THRESHOLD
+            if (self.x - t.fin_x) * (self.x - t.fin_x) + (self.y - t.fin_y) * (self.y - t.fin_y)
+                <= FINISH_THRESHOLD * FINISH_THRESHOLD
             {
                 self.status = DroneStatus::COMPLETED;
                 self.current_task = None;

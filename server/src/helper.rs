@@ -4,7 +4,7 @@ use tracing::warn;
 
 use crate::{
     coordinator_client::COORD_USERNAME,
-    drone::DroneStatus,
+    drone::{DroneStatus, MAX_DRONE_SPEED},
     shared_state::{LockExt, SharedState},
 };
 
@@ -88,11 +88,19 @@ pub fn validate_move_position(
     Ok((x, y))
 }
 
-//TODO: update validation
 pub fn validate_velocity(x_vel: &str, y_vel: &str) -> Result<(f32, f32), &'static str> {
-    let x: f32 = x_vel.parse().map_err(|_| "invalid velocity x value")?;
-    let y: f32 = y_vel.parse().map_err(|_| "invalid velocity y value")?;
-    Ok((x, y))
+    let vx: f32 = x_vel.parse().map_err(|_| "invalid velocity x value")?;
+    let vy: f32 = y_vel.parse().map_err(|_| "invalid velocity y value")?;
+
+    if !vx.is_finite() || !vy.is_finite() {
+        return Err("velocity must be a finite number");
+    }
+
+    if vx * vx + vy * vy > MAX_DRONE_SPEED * MAX_DRONE_SPEED {
+        return Err("velocity exceeds maximum drone speed");
+    }
+
+    Ok((vx, vy))
 }
 
 pub fn update_drone_position(

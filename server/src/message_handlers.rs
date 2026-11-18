@@ -101,7 +101,7 @@ pub async fn handle_msg(
     client_id: u64,
 ) -> Result<(), String> {
     // extract channel and content from payload
-    let parts: Vec<&str> = parsed_msg.payload.split_whitespace().collect();
+    let parts: Vec<&str> = parsed_msg.payload.splitn(3, ' ').collect();
     // if can't extract both channel and chat content from the payload, send ERR message to client
     if parts.len() < 2 {
         state.metrics.lock_or_recover().add_error_event();
@@ -230,7 +230,7 @@ pub async fn handle_tsk(
     };
 
     let (target_tx, new_task) = match assigned {
-        Ok(v) => v,
+        Ok(result) => result,
         Err(e) => return send_msg("ERR", tx, Some(parsed_msg.id), e, state).await,
     };
 
@@ -257,8 +257,8 @@ pub async fn handle_tsk(
         None,
         "POS",
         format!(
-            "{} {} {}",
-            target_drone_id, new_task.start_x, new_task.start_y
+            "{} {} {} {} {}",
+            target_drone_id, new_task.start_x, new_task.start_y, 0, 0
         ),
     )
     .ok();
@@ -287,7 +287,14 @@ pub async fn handle_lst(
     if let Ok(s) = serde_json::to_string(&drones) {
         send_msg("LST", tx, Some(parsed_msg.id), &s, state).await?;
     } else {
-        warn!("failed to convert drones map to string for message payload");
+        send_msg(
+            "ERR",
+            tx,
+            Some(parsed_msg.id),
+            "failed to deserialize drone list",
+            state,
+        )
+        .await?;
     }
 
     Ok(())
@@ -303,7 +310,7 @@ pub async fn handle_pos(
         Ok(status) => status,
         Err("no task assigned to this drone") => {
             debug!("no task assigned");
-            DroneStatus::IDLE
+            return Ok(());
         }
         Err(e) => return send_msg("ERR", tx, Some(parsed_msg.id), e, state).await,
     };

@@ -26,9 +26,8 @@ pub struct MsgReadError {
     pub err: String,
 }
 
-const VALID_MSG_TYPES: [&str; 13] = [
-    "TST ", "USR ", "ERR ", "MSG ", "MET ", "MAP ", "OBS ", "TSK ", "STT ", "POS ", "VEL ", "LST ",
-    "INF ",
+const VALID_MSG_TYPES: [&str; 12] = [
+    "TST ", "USR ", "ERR ", "MSG ", "MET ", "MAP ", "OBS ", "TSK ", "STT ", "POS ", "LST ", "INF ",
 ];
 pub const MAX_MSG_LENGTH: usize = 4096;
 

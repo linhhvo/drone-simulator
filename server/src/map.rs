@@ -76,8 +76,8 @@ impl Map {
         avoid_clearance: f32,
     ) -> Option<(f32, f32)> {
         (0..MAX_ATTEMPTS).find_map(|_| {
-            let x = random_range(1.0..self.width);
-            let y = random_range(1.0..self.height);
+            let x = random_range(2.0..self.width);
+            let y = random_range(2.0..self.height);
 
             let clear_of_drones = avoid.iter().all(|&(dx, dy)| {
                 let (ex, ey) = (x - dx, y - dy);
