@@ -8,6 +8,8 @@ The drones will be controlled manually through a GUI. The user will use keyboard
 
 Multiple clients can connect simultaneously and control multiple drones on the map at the same time. When a client is disconnected, the drone will disappear from the map and if the client is reconnected, a new drone is assigned and needs to wait for a task again. There will be a chat forum for users to communicate after successfully connected. 
 
+### Program lifecycle
+
 ### Client description
 
 There will be two kinds of clients: 
@@ -21,17 +23,26 @@ There will be two kinds of clients:
 The protocol messages will use a common format: Message length - Message ID - Message Type - Payload. The base protocol messages are implemented in addition to the messages outlined below.
 
 The interaction client will send the following message types to the server:
-- Register user: USR *username* 
-- Update drone position: POS *map coordinates*  
-- Update drone velocity: VEL *drone velocity data* 
-- Update drone status: STT *status* 
+- Register user: USR *\<username>* (the server will automatically assign a drone ID and task to the username upon registration) 
+- Update drone position: POS *\<drone_id> \<x> \<y>* (send via UDP) 
+- Update drone velocity: VEL *\<drone_id> \<x> \<y>* 
+- Update drone status: STT *\<drone_id> \<status>* 
 
 The task coordinator client will send the following message types to the server:
 - Register coordinator client: USR **coordinator** (coordinator is a fixed username assigned only to this client)
-- Assign task: TSK *drone ID, start and finish coordinates* 
+- Retrieve a list of connecting drone IDs: LST 
+- Assign task: TSK *\<drone_id> \<start_x> \<start_y> \<fin_x> \<fin_y>* 
 
 The server will send the following message types:
-- Initialize map: MAP *map dimensions and obstacle positions* (to both clients)
-- Assign Task: TSK *drone ID, start and finish coordinates* (to specific interaction client)
-- Broadcast drone positions: POS *drone ID and map coordinates* (to all connected interaction clients)
-- Update drones' status: STT *drone ID and status* (to coordinator client)
+- Initialize map: MAP *\<width> \<height>* (to both clients)
+- Add obstacle: OBS *\<x> \<y>*
+- Assign Task: TSK *\<drone_id> \<start_x> \<start_y> \<fin_x> \<fin_y>* (to specific interaction client)
+- Broadcast drone positions: POS *\<drone_id> \<x> \<y>* (to all connected interaction clients via UDP)
+- Update drones' status: STT *\<drone_id> \<status>* (to coordinator client)
+- Send a list of drone IDs in response to the coordinator client's request: LST *{\<drone_id1>:\<status1>,\<drone_id2>:\<status2>}* 
+
+#### Drone status values:
+- IDLE
+- STARTED
+- COMPLETED
+- DISCONNECTED

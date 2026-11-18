@@ -9,6 +9,12 @@ pub struct Metric {
     pub errors: u32,
 }
 
+impl Default for Metric {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Metric {
     pub fn new() -> Metric {
         Metric {

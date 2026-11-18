@@ -2,13 +2,17 @@ use std::{io, net::SocketAddr};
 
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
+    sync::mpsc::{Sender, error::TrySendError},
     time::{Instant, timeout_at},
 };
 use tracing::{debug, info, warn};
 
-use crate::shared_state::SharedState;
+use crate::{
+    helper::disconnect_client,
+    shared_state::{LockExt, SharedState},
+};
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub struct ProtocolMessage {
     pub length: usize,
     pub id: u32,
@@ -22,7 +26,9 @@ pub struct MsgReadError {
     pub err: String,
 }
 
-const VALID_MSG_TYPES: [&str; 5] = ["TST ", "USR ", "ERR ", "MSG ", "MET "];
+const VALID_MSG_TYPES: [&str; 12] = [
+    "TST ", "USR ", "ERR ", "MSG ", "MET ", "MAP ", "OBS ", "TSK ", "STT ", "POS ", "LST ", "INF ",
+];
 pub const MAX_MSG_LENGTH: usize = 4096;
 
 impl ProtocolMessage {
@@ -32,7 +38,7 @@ impl ProtocolMessage {
         msg_bytes.extend(self.id.to_be_bytes());
         msg_bytes.extend(format!("{} ", self.message_type).as_bytes());
         msg_bytes.extend(self.payload.as_bytes());
-        return msg_bytes;
+        msg_bytes
     }
 }
 
@@ -52,16 +58,12 @@ pub fn build_message(
         return Err(String::from("invalid message type"));
     };
 
-    if msg_type == "ERR" {
-        debug!(msg_type, msg_id, msg_payload);
-    }
-
-    return Ok(ProtocolMessage {
+    Ok(ProtocolMessage {
         length,
         id,
         message_type: msg_type.to_uppercase(),
         payload: msg_payload,
-    });
+    })
 }
 
 /// Deconstruct bytes buffer to message header components and validate content: length, ID, message type, payload.
@@ -75,10 +77,7 @@ pub fn parse_message(length: usize, msg_buf: Vec<u8>) -> Result<ProtocolMessage,
             debug!("message type bytes: {:?}", &msg_buf[8..12]);
             return Err(MsgReadError {
                 request_msg_id: Some(id),
-                err: String::from(format!(
-                    "cannot convert message type bytes to string: {}",
-                    e
-                )),
+                err: format!("cannot convert message type bytes to string: {}", e),
             });
         }
     };
@@ -98,17 +97,106 @@ pub fn parse_message(length: usize, msg_buf: Vec<u8>) -> Result<ProtocolMessage,
         Err(e) => {
             return Err(MsgReadError {
                 request_msg_id: Some(id),
-                err: String::from(format!("cannot convert payload bytes to string: {}", e)),
+                err: format!("cannot convert payload bytes to string: {}", e),
             });
         }
     };
 
-    return Ok(ProtocolMessage {
+    Ok(ProtocolMessage {
         length,
         id,
         message_type: String::from(msg_type.trim()),
         payload: String::from(payload),
-    });
+    })
+}
+
+/// Build and send message to the client
+pub async fn send_msg(
+    msg_type: &str,
+    tx: &Sender<ProtocolMessage>,
+    id: Option<u32>,
+    msg: &str,
+    state: &SharedState,
+) -> Result<(), String> {
+    if msg_type == "ERR" {
+        warn!(msg);
+    }
+    match build_message(msg_type, id, msg.to_string()) {
+        Ok(m) => {
+            debug!(msg_type, id, msg, "sent message");
+            if let Err(e) = tx.send(m).await {
+                warn!("failed to send {} message: {:?}", msg_type, e);
+                return Err("failed to send message".to_string());
+            }
+        }
+        Err(e) => {
+            warn!("failed to build {} message: {:?}", msg_type, e);
+            state.metrics.lock_or_recover().add_error_event();
+            return Err("failed to build message".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Sends one message of `msg_type` to every registered client in `channel`,
+/// optionally skipping `exclude` (e.g. the sender).
+/// Returns how many clients the message was queued for.
+pub fn broadcast_msg(
+    state: &SharedState,
+    channel: &str,
+    exclude: Option<u64>,
+    msg_type: &str,
+    payload: String,
+) -> Result<usize, &'static str> {
+    let channel_exists = state
+        .available_channels
+        .lock_or_recover()
+        .iter()
+        .any(|c| c == channel);
+    if !channel_exists {
+        return Err("invalid channel");
+    }
+
+    let template = build_message(msg_type, Some(0), payload).map_err(|e| {
+        warn!("failed to build {msg_type} broadcast: {e}");
+        "failed to build message"
+    })?;
+
+    let mut delivered = 0;
+    let mut dropped = 0;
+    let mut unresponsive: Vec<u64> = Vec::new();
+
+    {
+        let mut clients = state.clients.lock_or_recover();
+        for (&id, client) in clients.iter_mut() {
+            if exclude == Some(id) || !client.is_registered() || !client.in_channel(channel) {
+                continue;
+            }
+            let mut msg = template.clone();
+            msg.id = client.next_msg_id();
+
+            match client.tx().try_send(msg) {
+                Ok(()) => delivered += 1,
+                Err(TrySendError::Full(_)) => {
+                    warn!("client {id}'s channel is full, dropping {msg_type}");
+                    dropped += 1;
+                }
+                Err(TrySendError::Closed(_)) => unresponsive.push(id),
+            }
+        }
+    } // clients lock released here
+
+    if dropped > 0 {
+        let mut metrics = state.metrics.lock_or_recover();
+        for _ in 0..dropped {
+            metrics.add_error_event();
+        }
+    }
+    for id in unresponsive {
+        disconnect_client(state, id); // locks `clients` itself
+    }
+
+    Ok(delivered)
 }
 
 /// Reads exactly `buf.len()` bytes, giving up at `deadline` if one is given.
@@ -127,7 +215,7 @@ pub async fn read_part<R: AsyncRead + Unpin>(
             Ok(r) => r,
             Err(_) => {
                 warn!("timed out waiting for the rest of a message from {address}");
-                state.metrics.lock().unwrap().add_error_event();
+                state.metrics.lock_or_recover().add_error_event();
                 return false;
             }
         },
@@ -142,12 +230,12 @@ pub async fn read_part<R: AsyncRead + Unpin>(
         }
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
             warn!("Client {address} disconnected in the middle of a message");
-            state.metrics.lock().unwrap().add_error_event();
+            state.metrics.lock_or_recover().add_error_event();
             false
         }
         Err(e) => {
             warn!("Error reading from client {address}: {e:?}");
-            state.metrics.lock().unwrap().add_error_event();
+            state.metrics.lock_or_recover().add_error_event();
             false
         }
     }

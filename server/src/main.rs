@@ -7,7 +7,11 @@ use std::{
 };
 
 use clap::Parser;
-use server::{client_task::client_task, shared_state::SharedState};
+use server::{
+    client_task::client_task,
+    shared_state::{LockExt, SharedState},
+    validators::map_size_in_range,
+};
 use tokio::{net::TcpListener, task, time::timeout};
 use tokio_rustls::{
     TlsAcceptor,
@@ -25,6 +29,9 @@ const DEFAULT_CERT_PATH: &str = "./cert/server.crt";
 const DEFAULT_KEY_PATH: &str = "./cert/server.key";
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
+const MAP_HEIGHT: &str = "100";
+const MAP_WIDTH: &str = "100";
+
 #[derive(Parser)]
 #[command(version)]
 struct Args {
@@ -34,6 +41,10 @@ struct Args {
     cert: PathBuf,
     #[arg(long, value_name = "PATH", default_value = DEFAULT_KEY_PATH)]
     key: PathBuf,
+    #[arg(long, default_value= MAP_HEIGHT, value_parser=map_size_in_range)]
+    map_height: f32,
+    #[arg(long, default_value=MAP_WIDTH, value_parser=map_size_in_range)]
+    map_width: f32,
 }
 
 /// Load the PEM certificate chain and private key and build a TLS acceptor from them.
@@ -80,7 +91,7 @@ async fn main() -> Result<()> {
     let args = Args::parse();
 
     // set up tracing for logging
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("debug"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
     tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -88,7 +99,7 @@ async fn main() -> Result<()> {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
 
-    let shared_state = Arc::new(SharedState::new());
+    let shared_state = Arc::new(SharedState::new(args.map_height, args.map_width));
 
     debug!("server starting...");
 
@@ -106,7 +117,7 @@ async fn main() -> Result<()> {
         Err(e) => {
             error!("failed to set up TLS: {e}");
             info!("shutting down...");
-            shared_state.metrics.lock().unwrap().add_error_event();
+            shared_state.metrics.lock_or_recover().add_error_event();
             return Err(e);
         }
     };
@@ -116,7 +127,7 @@ async fn main() -> Result<()> {
         Err(e) => {
             error!("failed to bind to address {address}");
             info!("shutting down...");
-            shared_state.metrics.lock().unwrap().add_error_event();
+            shared_state.metrics.lock_or_recover().add_error_event();
             return Err(e);
         }
     };
@@ -134,7 +145,7 @@ async fn main() -> Result<()> {
             }
             Err(e) => {
                 error!("failed to accept connection from client: {:?}", e);
-                shared_state.metrics.lock().unwrap().add_error_event();
+                shared_state.metrics.lock_or_recover().add_error_event();
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
@@ -150,20 +161,20 @@ async fn main() -> Result<()> {
                 Ok(Ok(s)) => s,
                 Ok(Err(e)) => {
                     warn!("TLS handshake with {addr} failed: {e}");
-                    state.metrics.lock().unwrap().add_error_event();
+                    state.metrics.lock_or_recover().add_error_event();
                     return;
                 }
                 Err(_) => {
                     warn!("TLS handshake with {addr} timed out");
-                    state.metrics.lock().unwrap().add_error_event();
+                    state.metrics.lock_or_recover().add_error_event();
                     return;
                 }
             };
 
             let client_id = state
-                .counter
+                .next_client_id
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            state.metrics.lock().unwrap().add_connection();
+            state.metrics.lock_or_recover().add_connection();
 
             if let Err(e) = client_task(client_id, state, tls_stream, addr).await {
                 warn!("client task for {addr} ended with error: {e:?}");
