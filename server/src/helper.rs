@@ -1,6 +1,6 @@
 use std::{net::SocketAddr, time::Duration};
 
-use common::{message::ProtocolMessage, payload::DroneStatus};
+use common::{logic::DroneStatus, message::ProtocolMessage, payload::PosPayload};
 use tokio::sync::mpsc::Sender;
 use tracing::warn;
 
@@ -20,21 +20,13 @@ pub fn disconnect_client(state: &SharedState, client_id: u64) {
 pub fn update_drone_position(
     state: &SharedState,
     client_id: u64,
-    pos_payload: &str,
-) -> Result<DroneStatus, &'static str> {
-    let parts: Vec<&str> = pos_payload.split_whitespace().collect();
-    // send ERR message to client if missing any payload component
-    if parts.len() < 5 {
-        state.metrics.lock_or_recover().add_error_event();
-        warn!("missing information in payload");
-        return Err(
-            "missing information in payload -- payload format should be <drone_id> <position_x> <position_y> <velocity_x> <velocity_y>",
-        );
-    }
+    payload: &str,
+) -> Result<(PosPayload, DroneStatus), String> {
+    let pos = payload.parse::<PosPayload>().map_err(|e| e.to_string())?;
 
     // verify that the new position coordinates are valid numbers and within map bound
-    let (new_x, new_y) = validate_move_position(state, parts[1], parts[2])?;
-    let (new_vx, new_vy) = validate_velocity(parts[3], parts[4])?;
+    validate_move_position(state, pos.x, pos.y)?;
+    validate_velocity(pos.vx, pos.vy)?;
 
     // verify that the client is updating position for its own drone
     let mut clients = state.clients.lock_or_recover();
@@ -44,13 +36,13 @@ pub fn update_drone_position(
         .as_mut()
         .ok_or("no drone assigned to this client")?;
 
-    if d.drone_id.to_string() != parts[0] {
-        return Err("invalid drone");
+    if d.drone_id != pos.drone_id {
+        return Err("invalid drone".to_string());
     }
     // update drone's position and update status if the assigned task is completed
-    d.update_position(new_x, new_y, new_vx, new_vy)?;
+    d.update_position(&pos)?;
 
-    Ok(d.status)
+    Ok((pos, d.status))
 }
 
 pub fn broadcast_pos_groups(

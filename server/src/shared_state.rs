@@ -6,6 +6,7 @@ use std::{
     },
 };
 
+use common::payload::CHAT_CHANNEL;
 use tokio::net::UdpSocket;
 use tracing::error;
 
@@ -41,7 +42,7 @@ impl SharedState {
             next_client_id: AtomicU64::new(0),
             clients: Mutex::new(HashMap::new()),
             metrics: Mutex::new(Metric::new()),
-            available_channels: Mutex::new(vec!["general".to_string()]),
+            available_channels: Mutex::new(vec![CHAT_CHANNEL.to_string()]),
             map: Mutex::new(Map::new(map_height, map_width)),
             next_drone_id: AtomicU32::new(1),
             udp_socket: OnceLock::new(),

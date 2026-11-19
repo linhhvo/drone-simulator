@@ -1,4 +1,8 @@
-use common::message::{MsgType, ProtocolMessage};
+use common::{
+    logic::OBSTACLE_RADIUS,
+    message::{MsgType, ProtocolMessage},
+    payload::MapPayload,
+};
 use rand::random_range;
 use tokio::sync::mpsc::Sender;
 
@@ -20,8 +24,6 @@ pub struct Map {
     pub obstacles: Vec<Obstacle>,
     pub drones: Vec<Drone>,
 }
-
-pub const OBSTACLE_RADIUS: f32 = 2.0;
 
 /// the distance threshold for task completion is 0.5 from the finish coordinates
 /// so add a buffer area on top of the obstacle radius
@@ -97,7 +99,12 @@ pub async fn initialize_map(
     let (msg_payload, obstacles) = {
         let map = state.map.lock_or_recover();
         (
-            format!("{} {} {}", map.height, map.width, map.obstacles.len()),
+            MapPayload {
+                height: map.height,
+                width: map.width,
+                obstacle_count: map.obstacles.len() as u32,
+            }
+            .to_string(),
             map.obstacles.clone(),
         )
     };

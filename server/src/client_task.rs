@@ -1,8 +1,9 @@
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use common::{
+    logic::DroneStatus,
     message::{HEADER_LENGTH, MAX_MSG_LENGTH, MsgType, ProtocolMessage, parse_message},
-    payload::DroneStatus,
+    payload::{CHAT_CHANNEL, SttPayload},
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
@@ -17,8 +18,7 @@ use crate::{
     client::Client,
     map::initialize_map,
     message_handlers::{
-        handle_inf, handle_lst, handle_met, handle_msg, handle_pos, handle_tsk, handle_tst,
-        handle_usr,
+        handle_lst, handle_met, handle_msg, handle_pos, handle_tsk, handle_tst, handle_usr,
     },
     protocol::{broadcast_msg, read_part, send_msg},
     shared_state::{LockExt, SharedState},
@@ -167,16 +167,14 @@ where
             "received message",
         );
 
-        let handler_result: Result<(), String> = match parsed_msg.message_type.as_str() {
-            "TST" => handle_tst(&tx, parsed_msg).await,
-            "MET" => handle_met(&state, parsed_msg, &tx).await,
-            "USR" => handle_usr(&state, parsed_msg, &tx, client_id).await,
-            "MSG" => handle_msg(&state, parsed_msg, &tx, client_id).await,
-            "TSK" => handle_tsk(&state, parsed_msg, &tx, client_id).await,
-            "LST" => handle_lst(&state, parsed_msg, &tx).await,
-            "POS" => handle_pos(&state, parsed_msg, Some(&tx), client_id).await,
-            //temp message
-            "INF" => handle_inf(&state, parsed_msg).await,
+        let handler_result: Result<(), String> = match parsed_msg.message_type {
+            MsgType::Tst => handle_tst(&tx, parsed_msg).await,
+            MsgType::Met => handle_met(&state, parsed_msg, &tx).await,
+            MsgType::Usr => handle_usr(&state, parsed_msg, &tx, client_id).await,
+            MsgType::Msg => handle_msg(&state, parsed_msg, &tx, client_id).await,
+            MsgType::Tsk => handle_tsk(&state, parsed_msg, &tx, client_id).await,
+            MsgType::Lst => handle_lst(&state, parsed_msg, &tx).await,
+            MsgType::Pos => handle_pos(&state, parsed_msg, Some(&tx), client_id).await,
             _ => {
                 warn!("invalid message type");
                 Err(String::from("invalid message type"))
@@ -195,8 +193,12 @@ where
     if let Some(c) = removed_client
         && let Some(d) = c.drone
     {
-        let payload = format!("{} {:#?}", d.drone_id, DroneStatus::DISCONNECTED);
-        broadcast_msg(&state, "general", None, MsgType::Stt, payload).ok();
+        let payload = SttPayload {
+            drone_id: d.drone_id,
+            status: DroneStatus::Disconnected,
+        }
+        .to_string();
+        broadcast_msg(&state, CHAT_CHANNEL, None, MsgType::Stt, payload).ok();
     }
     info!("Removed client {} from state", address);
     Ok(())

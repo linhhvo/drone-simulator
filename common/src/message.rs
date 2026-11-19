@@ -22,7 +22,7 @@ pub enum MsgType {
 }
 
 impl MsgType {
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             MsgType::Tst => "TST",
             MsgType::Usr => "USR",

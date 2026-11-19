@@ -1,4 +1,4 @@
-use common::message::{MAX_MSG_LENGTH, ProtocolMessage, parse_message};
+use common::message::{MAX_MSG_LENGTH, MsgType, ProtocolMessage, parse_message};
 use std::{
     net::SocketAddr,
     sync::Arc,
@@ -45,9 +45,9 @@ async fn handle_datagram(state: &SharedState, socket: &UdpSocket, src: SocketAdd
     };
     state.metrics.lock_or_recover().add_message();
 
-    match msg.message_type.as_str() {
-        "UDP" => register_peer(state, socket, src, msg).await,
-        "POS" => {
+    match msg.message_type {
+        MsgType::Udp => register_peer(state, socket, src, msg).await,
+        MsgType::Pos => {
             let sender = {
                 let mut clients = state.clients.lock_or_recover();
                 clients

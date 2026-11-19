@@ -1,5 +1,5 @@
 use crate::drone::Drone;
-use common::{message::ProtocolMessage, payload::Task};
+use common::{logic::Task, message::ProtocolMessage};
 use std::{
     io,
     net::SocketAddr,
