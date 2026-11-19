@@ -112,7 +112,7 @@ impl ProtocolMessage {
         let mut msg_bytes: Vec<u8> = Vec::new();
         msg_bytes.extend(&(self.length as u32).to_be_bytes());
         msg_bytes.extend(self.id.to_be_bytes());
-        msg_bytes.extend(self.message_type.clone().to_bytes());
+        msg_bytes.extend(self.message_type.to_bytes());
         msg_bytes.extend(self.payload.as_bytes());
         msg_bytes
     }
@@ -132,7 +132,7 @@ pub fn parse_message(length: usize, msg_buf: Vec<u8>) -> Result<ProtocolMessage,
             debug!("message type bytes: {:?}", &msg_buf[8..12]);
             return Err(MsgReadError {
                 request_msg_id: Some(id),
-                err: format!("invalid message type"),
+                err: "invalid message type".to_string(),
             });
         }
     };
@@ -153,4 +153,19 @@ pub fn parse_message(length: usize, msg_buf: Vec<u8>) -> Result<ProtocolMessage,
         message_type: msg_type,
         payload: String::from(payload),
     })
+}
+
+/// Validate and parse one complete UDP datagram
+pub fn parse_datagram(data: &[u8]) -> Result<ProtocolMessage, MsgReadError> {
+    let length = data
+        .get(..4)
+        .map(|b| u32::from_be_bytes(b.try_into().unwrap()) as usize);
+
+    if !(HEADER_LENGTH..=MAX_MSG_LENGTH).contains(&data.len()) || length != Some(data.len()) {
+        return Err(MsgReadError {
+            request_msg_id: None,
+            err: "invalid datagram".to_string(),
+        });
+    }
+    parse_message(data.len(), data.to_vec())
 }

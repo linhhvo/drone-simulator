@@ -1,4 +1,4 @@
-use common::message::{MAX_MSG_LENGTH, MsgType, ProtocolMessage, parse_message};
+use common::message::{MAX_MSG_LENGTH, MsgType, ProtocolMessage, parse_datagram};
 use std::{
     net::SocketAddr,
     sync::Arc,
@@ -27,22 +27,15 @@ pub async fn udp_task(socket: Arc<UdpSocket>, state: Arc<SharedState>) {
 }
 
 async fn handle_datagram(state: &SharedState, socket: &UdpSocket, src: SocketAddr, data: &[u8]) {
-    // parse_message indexes into the buffer, so check the length first
-    let declared = data
-        .get(..4)
-        .map(|b| u32::from_be_bytes(b.try_into().unwrap()) as usize);
-    if data.len() < 12 || declared != Some(data.len()) {
-        warn!(%src, "malformed udp datagram");
-        state.metrics.lock_or_recover().add_error_event();
-        return;
-    }
-    let msg = match parse_message(data.len(), data.to_vec()) {
+    let msg = match parse_datagram(data) {
         Ok(m) => m,
         Err(e) => {
-            warn!(%src, "bad udp message: {}", e.err);
+            state.metrics.lock_or_recover().add_error_event();
+            warn!(%src, "invalid udp message: {}", e.err);
             return;
         }
     };
+
     state.metrics.lock_or_recover().add_message();
 
     match msg.message_type {

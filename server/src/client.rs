@@ -114,15 +114,15 @@ impl Client {
     }
 
     pub fn accept_udp_seq(&mut self, seq: u32) -> bool {
-        if let Some(ls) = self.last_udp_seq
-            && (seq.wrapping_sub(ls) <= 0)
-        {
-            false
-        } else {
-            self.last_udp_seq = Some(seq);
-            true
+        match self.last_udp_seq {
+            Some(last) if (seq.wrapping_sub(last) as i32) <= 0 => false,
+            _ => {
+                self.last_udp_seq = Some(seq);
+                true
+            }
         }
     }
+
     /// The UDP address, but only if it was heard from within `max_age`.
     pub fn live_udp_addr(&self, max_age: Duration) -> Option<SocketAddr> {
         match (self.udp_address, self.udp_last_seen) {

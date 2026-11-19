@@ -34,7 +34,7 @@ impl FromStr for DroneStatus {
         Ok(match s {
             "Idle" => DroneStatus::Idle,
             "Started" => DroneStatus::Started,
-            "Connected" => DroneStatus::Completed,
+            "Completed" => DroneStatus::Completed,
             "Disconnected" => DroneStatus::Disconnected,
             _ => return Err(()),
         })

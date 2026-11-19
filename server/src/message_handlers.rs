@@ -273,7 +273,7 @@ pub async fn handle_tsk(
     )
     .await
     {
-        send_msg(MsgType::Err, tx, Some(parsed_msg.id), &e, state).await?;
+        return send_msg(MsgType::Err, tx, Some(parsed_msg.id), &e, state).await;
     }
 
     broadcast_msg(
