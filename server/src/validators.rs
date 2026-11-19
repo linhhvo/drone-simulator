@@ -1,10 +1,8 @@
 use std::sync::atomic::Ordering::Relaxed;
 
-use crate::{
-    coordinator_client::COORD_USERNAME,
-    drone::MAX_DRONE_SPEED,
-    shared_state::{LockExt, SharedState},
-};
+use common::{payload::COORD_USERNAME, physics::MAX_DRONE_SPEED};
+
+use crate::shared_state::{LockExt, SharedState};
 
 const MIN_MAP_SIZE: f32 = 100.0;
 const MAX_MAP_SIZE: f32 = 1_000.0;

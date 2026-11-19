@@ -1,15 +1,7 @@
-use crate::coordinator_client::Task;
-
-#[derive(PartialEq, Eq, Debug, Clone, Copy, serde::Serialize)]
-pub enum DroneStatus {
-    IDLE,
-    STARTED,
-    COMPLETED,
-    DISCONNECTED,
-}
-
-const FINISH_THRESHOLD: f32 = 0.5;
-pub const MAX_DRONE_SPEED: f32 = 20.0; // this should be in sync with client speed
+use common::{
+    payload::{DroneStatus, Task},
+    physics::FINISH_THRESHOLD,
+};
 
 #[derive(Debug, Copy, Clone)]
 pub struct Drone {

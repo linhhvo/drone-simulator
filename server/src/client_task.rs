@@ -1,5 +1,9 @@
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
+use common::{
+    message::{HEADER_LENGTH, MAX_MSG_LENGTH, MsgType, ProtocolMessage, parse_message},
+    payload::DroneStatus,
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     sync::mpsc,
@@ -11,15 +15,12 @@ use tracing::{debug, info, warn};
 
 use crate::{
     client::Client,
-    drone::DroneStatus,
     map::initialize_map,
     message_handlers::{
         handle_inf, handle_lst, handle_met, handle_msg, handle_pos, handle_tsk, handle_tst,
         handle_usr,
     },
-    protocol::{
-        MAX_MSG_LENGTH, ProtocolMessage, broadcast_msg, parse_message, read_part, send_msg,
-    },
+    protocol::{broadcast_msg, read_part, send_msg},
     shared_state::{LockExt, SharedState},
 };
 
@@ -116,13 +117,13 @@ where
 
         let msg_len = u32::from_be_bytes(msg_buf[..4].try_into().unwrap()) as usize;
         debug!(msg_len);
-        // If length is outside of bound [12, protocol::MAX_MSG_LENGTH], write ERR message to client
-        if !(12..=MAX_MSG_LENGTH).contains(&msg_len) {
+        // If length is outside of bound [HEADER_LENGTH, MAX_MSG_LENGTH], write ERR message to client
+        if !(HEADER_LENGTH..=MAX_MSG_LENGTH).contains(&msg_len) {
             warn!(msg_len, "invalid message length");
             state.metrics.lock_or_recover().add_error_event();
 
             // ignore Err sent from send_err because this branch is breaking out of the read loop anyway
-            send_msg("ERR", &tx, None, "invalid message length", &state)
+            send_msg(MsgType::Err, &tx, None, "invalid message length", &state)
                 .await
                 .ok();
             break;
@@ -151,7 +152,7 @@ where
                 warn!("failed to parse message: {:?}", e.err);
                 state.metrics.lock_or_recover().add_error_event();
 
-                send_msg("ERR", &tx, e.request_msg_id, e.err.as_str(), &state)
+                send_msg(MsgType::Err, &tx, e.request_msg_id, e.err.as_str(), &state)
                     .await
                     .ok();
                 break;
@@ -162,7 +163,7 @@ where
             client = address.to_string(),
             msg_id = parsed_msg.id,
             msg_length = parsed_msg.length,
-            msg_type = parsed_msg.message_type,
+            msg_type = %parsed_msg.message_type,
             "received message",
         );
 
@@ -195,7 +196,7 @@ where
         && let Some(d) = c.drone
     {
         let payload = format!("{} {:#?}", d.drone_id, DroneStatus::DISCONNECTED);
-        broadcast_msg(&state, "general", None, "STT", payload).ok();
+        broadcast_msg(&state, "general", None, MsgType::Stt, payload).ok();
     }
     info!("Removed client {} from state", address);
     Ok(())

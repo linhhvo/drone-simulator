@@ -1,3 +1,4 @@
+use common::message::{MAX_MSG_LENGTH, ProtocolMessage, parse_message};
 use std::{
     net::SocketAddr,
     sync::Arc,
@@ -8,7 +9,6 @@ use tracing::{debug, warn};
 
 use crate::{
     message_handlers::handle_pos,
-    protocol::{MAX_MSG_LENGTH, ProtocolMessage, parse_message},
     shared_state::{LockExt, SharedState},
 };
 

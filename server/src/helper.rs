@@ -1,11 +1,10 @@
 use std::{net::SocketAddr, time::Duration};
 
+use common::{message::ProtocolMessage, payload::DroneStatus};
 use tokio::sync::mpsc::Sender;
 use tracing::warn;
 
 use crate::{
-    drone::DroneStatus,
-    protocol::ProtocolMessage,
     shared_state::{LockExt, SharedState},
     validators::{validate_move_position, validate_velocity},
 };

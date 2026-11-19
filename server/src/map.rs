@@ -1,9 +1,10 @@
+use common::message::{MsgType, ProtocolMessage};
 use rand::random_range;
 use tokio::sync::mpsc::Sender;
 
 use crate::{
     drone::Drone,
-    protocol::{ProtocolMessage, send_msg},
+    protocol::send_msg,
     shared_state::{LockExt, SharedState},
 };
 
@@ -100,10 +101,10 @@ pub async fn initialize_map(
             map.obstacles.clone(),
         )
     };
-    send_msg("MAP", tx, None, &msg_payload, state).await?;
+    send_msg(MsgType::Map, tx, None, &msg_payload, state).await?;
 
     for o in obstacles {
-        send_msg("OBS", tx, None, &format!("{} {}", o.x, o.y), state).await?;
+        send_msg(MsgType::Obs, tx, None, &format!("{} {}", o.x, o.y), state).await?;
     }
 
     Ok(())
