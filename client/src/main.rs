@@ -1,12 +1,16 @@
+use std::io::IsTerminal;
+
 use clap::Parser;
 use client::{
     network::{self, Args, Command, NetworkEvent},
+    render,
     world::World,
 };
 use common::message::MsgType;
 use macroquad::prelude::*;
 use macroquad::window::Conf;
 use tokio::sync::mpsc::{channel, unbounded_channel};
+use tracing_subscriber::EnvFilter;
 
 fn conf() -> Conf {
     Conf {
@@ -20,6 +24,15 @@ fn conf() -> Conf {
 
 #[macroquad::main(conf)]
 async fn main() {
+    // set up tracing for logging
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("debug"));
+
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .init();
+
     let args = Args::parse();
 
     let (cmd_tx, cmd_rx) = unbounded_channel::<Command>();
@@ -37,6 +50,7 @@ async fn main() {
     });
 
     let mut world = World::default();
+    let assets = render::Assets::load().await;
 
     cmd_tx.send((MsgType::Usr, username)).ok();
 
@@ -49,7 +63,7 @@ async fn main() {
 
         // Input and simulation
         let dt = get_frame_time();
-        // world.update(dt);
+        world.update(dt);
 
         // Send POS at a fixed rate (~20 Hz), not every frame
         since_pos_sent += dt;
@@ -62,7 +76,7 @@ async fn main() {
 
         // Draw
         clear_background(BLACK);
-        // world.draw();
+        render::draw(&world, &assets);
         next_frame().await;
     }
 }

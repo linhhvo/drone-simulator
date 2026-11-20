@@ -5,8 +5,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub const FINISH_THRESHOLD: f32 = 0.5;
-pub const OBSTACLE_RADIUS: f32 = 2.0;
+pub const FINISH_THRESHOLD: f32 = 0.75;
+pub const OBSTACLE_RADIUS: f32 = 3.0;
 pub const MAX_DRONE_SPEED: f32 = 20.0;
 
 #[derive(PartialEq, Eq, Debug, Clone, Copy, Serialize, Deserialize)]

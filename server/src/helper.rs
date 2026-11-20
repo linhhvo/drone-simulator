@@ -1,6 +1,10 @@
 use std::{net::SocketAddr, time::Duration};
 
-use common::{logic::DroneStatus, message::ProtocolMessage, payload::PosPayload};
+use common::{
+    logic::DroneStatus,
+    message::ProtocolMessage,
+    payload::{CHAT_CHANNEL, PosPayload},
+};
 use tokio::sync::mpsc::Sender;
 use tracing::warn;
 
@@ -59,7 +63,7 @@ pub fn broadcast_pos_groups(
     let mut tcp_clients: Vec<(u64, Sender<ProtocolMessage>)> = Vec::new();
 
     for (&id, client) in clients.iter() {
-        if id == sender_id || !client.is_registered() || !client.in_channel("general") {
+        if id == sender_id || !client.is_registered() || !client.in_channel(CHAT_CHANNEL) {
             continue;
         }
         match client.live_udp_addr(Duration::from_secs(30)) {
