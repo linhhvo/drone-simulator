@@ -74,3 +74,26 @@ pub fn broadcast_pos_groups(
 
     (udp_seq, udp_clients, tcp_clients)
 }
+
+/// Position and status of every registered drone except the `exclude`.
+pub fn drone_snapshot(state: &SharedState, exclude: u64) -> Vec<(PosPayload, DroneStatus)> {
+    state
+        .clients
+        .lock_or_recover()
+        .iter()
+        .filter(|&(&id, _)| id != exclude)
+        .filter_map(|(_, c)| c.drone)
+        .map(|d| {
+            (
+                PosPayload {
+                    drone_id: d.drone_id,
+                    x: d.x,
+                    y: d.y,
+                    vx: d.vx,
+                    vy: d.vy,
+                },
+                d.status,
+            )
+        })
+        .collect()
+}

@@ -1,5 +1,5 @@
 use common::{
-    logic::{DroneStatus, FINISH_THRESHOLD, Task},
+    logic::{DroneStatus, EDGE_MARGIN, FINISH_THRESHOLD, Task},
     payload::PosPayload,
 };
 
@@ -19,8 +19,8 @@ impl Drone {
     pub fn new(id: u32) -> Drone {
         Drone {
             drone_id: id,
-            x: 1.0,
-            y: 1.0,
+            x: EDGE_MARGIN,
+            y: EDGE_MARGIN,
             vx: 0.0,
             vy: 0.0,
             status: DroneStatus::Idle,

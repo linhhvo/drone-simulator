@@ -1,7 +1,7 @@
 use std::sync::atomic::Ordering::Relaxed;
 
 use common::{
-    logic::MAX_DRONE_SPEED,
+    logic::{EDGE_MARGIN, MAX_DRONE_SPEED},
     payload::{CHAT_CHANNEL, COORD_USERNAME},
 };
 
@@ -65,11 +65,11 @@ pub fn validate_move_position(
     y_pos: f32,
 ) -> core::result::Result<(), &'static str> {
     let map = state.map.lock_or_recover();
-    if !(1.0..=map.width).contains(&x_pos) {
+    if !(EDGE_MARGIN..=map.width - EDGE_MARGIN).contains(&x_pos) {
         return Err("x is out of map bound");
     }
 
-    if !(1.0..=map.height).contains(&y_pos) {
+    if !(EDGE_MARGIN..=map.height - EDGE_MARGIN).contains(&y_pos) {
         return Err("y is out of map bound");
     }
 

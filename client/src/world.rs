@@ -5,7 +5,9 @@ use std::{
 };
 
 use common::{
-    logic::{DroneStatus, FINISH_THRESHOLD, MAX_DRONE_SPEED, OBSTACLE_RADIUS, Task},
+    logic::{
+        DroneStatus, EDGE_MARGIN, FINISH_THRESHOLD, MAX_DRONE_SPEED, MIN_OBSTACLE_DISTANCE, Task,
+    },
     message::MsgType,
     payload::{MapPayload, ObsPayload, PosPayload, SttPayload, TskPayload, UsrReply},
 };
@@ -24,6 +26,10 @@ const MAX_FRAME_DT: f32 = 0.1;
 const ARRIVAL_RADIUS: f32 = 0.9 * FINISH_THRESHOLD;
 /// Stop extrapolating if no POS has arrived for this long (packet loss, silent drone).
 const EXTRAPOLATION_LIMIT: f32 = 0.25;
+/// Time constant (seconds) over which the visual error of a remote drone fades after a POS correction.
+const SMOOTHING_TAU: f32 = 0.1;
+/// A correction larger than this (map units) is a teleport rather than jitter, so it is shown immediately.
+const SNAP_DISTANCE: f32 = 5.0;
 
 #[derive(Debug, Clone)]
 pub struct DroneState {
@@ -34,6 +40,8 @@ pub struct DroneState {
     pub status: DroneStatus,
     pub current_task: Option<Task>,
     pub since_update: f32, // seconds since the last POS for this drone
+    offset_x: f32,
+    offset_y: f32,
 }
 
 impl DroneState {
@@ -46,6 +54,8 @@ impl DroneState {
             status: DroneStatus::Started,
             current_task: Some(task),
             since_update: 0.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
         }
     }
 
@@ -59,7 +69,13 @@ impl DroneState {
             status: DroneStatus::Started,
             current_task: None,
             since_update: 0.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
         }
+    }
+    /// Position to draw at: the true position plus the fading correction.
+    pub fn draw_pos(&self) -> (f32, f32) {
+        (self.x + self.offset_x, self.y + self.offset_y)
     }
 }
 
@@ -79,15 +95,19 @@ pub struct World {
 impl World {
     /// True once a usable MAP message has been received.
     pub fn has_map(&self) -> bool {
-        self.map_w >= MIN_COORD && self.map_h >= MIN_COORD
+        self.map_w >= 2.0 * EDGE_MARGIN && self.map_h >= 2.0 * EDGE_MARGIN
     }
 
     /// parse a network event (i.e. protocol message sent from server) to world state
-    pub fn to_state(&mut self, event: NetworkEvent) {
+    pub fn to_state(&mut self, event: NetworkEvent) -> Result<(), ()> {
         match event {
-            NetworkEvent::Message(m) => self.apply_message(m.message_type, &m.payload),
+            NetworkEvent::Message(m) => {
+                self.apply_message(m.message_type, &m.payload);
+                Ok(())
+            }
             NetworkEvent::Disconnected(reason) => {
-                self.status_line = format!("disconnected: {reason}")
+                self.status_line = format!("disconnected: {reason}");
+                Err(())
             }
         }
     }
@@ -130,7 +150,7 @@ impl World {
     }
 
     fn on_map(&mut self, p: MapPayload) {
-        if p.width < MIN_COORD || p.height < MIN_COORD {
+        if p.width < 2.0 * EDGE_MARGIN || p.height < 2.0 * EDGE_MARGIN {
             warn!("ignoring MAP with unusable size {}x{}", p.width, p.height);
             return;
         }
@@ -145,20 +165,25 @@ impl World {
     }
 
     fn on_pos(&mut self, p: PosPayload) {
-        // ignore this drone's own position echo and ignore position update for drones that already disconnected
-        if Some(p.drone_id) == self.drone_id || self.departed.contains(&p.drone_id) {
-            return;
-        }
-        // A drone we have not seen yet shows up with its first position update.
         let drone = self
             .drones
             .entry(p.drone_id)
             .or_insert_with(|| DroneState::observed(&p));
+
+        let (old_x, old_y) = (drone.x, drone.y);
         drone.x = p.x;
         drone.y = p.y;
         drone.vx = p.vx;
         drone.vy = p.vy;
         drone.since_update = 0.0;
+
+        // Keep the drawn position where it was; the difference fades out over a few frames.
+        drone.offset_x += old_x - p.x;
+        drone.offset_y += old_y - p.y;
+        if drone.offset_x.hypot(drone.offset_y) > SNAP_DISTANCE {
+            drone.offset_x = 0.0;
+            drone.offset_y = 0.0;
+        }
     }
 
     fn on_stt(&mut self, p: SttPayload) {
@@ -204,14 +229,17 @@ impl World {
             return;
         }
         let (w, h, own) = (self.map_w, self.map_h, self.drone_id);
+        let decay = (-dt / SMOOTHING_TAU).exp();
         for (&id, d) in self.drones.iter_mut() {
             if Some(id) == own {
                 continue;
             }
+            d.offset_x *= decay;
+            d.offset_y *= decay;
             d.since_update += dt;
             if d.since_update <= EXTRAPOLATION_LIMIT {
-                d.x = (d.x + d.vx * dt).clamp(MIN_COORD, w);
-                d.y = (d.y + d.vy * dt).clamp(MIN_COORD, h);
+                d.x = (d.x + d.vx * dt).clamp(EDGE_MARGIN, w - EDGE_MARGIN);
+                d.y = (d.y + d.vy * dt).clamp(EDGE_MARGIN, h - EDGE_MARGIN);
             }
         }
     }
@@ -241,7 +269,7 @@ impl World {
 
         // Axes are resolved separately so the drone slides along an obstacle instead of sticking.
         if vx != 0.0 {
-            let nx = (x + vx * dt).clamp(MIN_COORD, self.map_w);
+            let nx = (x + vx * dt).clamp(EDGE_MARGIN, self.map_w - EDGE_MARGIN);
             if self.is_blocked(x, y, nx, y) {
                 vx = 0.0;
             } else {
@@ -249,7 +277,7 @@ impl World {
             }
         }
         if vy != 0.0 {
-            let ny = (y + vy * dt).clamp(MIN_COORD, self.map_h);
+            let ny = (y + vy * dt).clamp(EDGE_MARGIN, self.map_h - EDGE_MARGIN);
             if self.is_blocked(x, y, x, ny) {
                 vy = 0.0;
             } else {
@@ -280,11 +308,10 @@ impl World {
     /// A move that does not get closer to an obstacle is always allowed, so a drone that
     /// spawns overlapping an obstacle can still fly out of it.
     fn is_blocked(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
-        let min_dist = OBSTACLE_RADIUS + DRONE_RADIUS;
         self.obstacles.iter().any(|&(ox, oy)| {
             let before = (x0 - ox).hypot(y0 - oy);
             let after = (x1 - ox).hypot(y1 - oy);
-            after < min_dist && after < before
+            after < MIN_OBSTACLE_DISTANCE && after < before
         })
     }
 

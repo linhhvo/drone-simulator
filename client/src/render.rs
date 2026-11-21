@@ -1,11 +1,11 @@
 use common::logic::{DroneStatus, FINISH_THRESHOLD, OBSTACLE_RADIUS};
 use macroquad::{
-    color::{DARKGRAY, GREEN, MAROON},
+    color::{DARKGRAY, GOLD, MAROON},
     prelude::{
-        BLACK, BLUE, Color, DrawTextureParams, GOLD, GRAY, LIME, ORANGE, PINK, RED, Rect, SKYBLUE,
-        Texture2D, VIOLET, WHITE, YELLOW, draw_circle, draw_circle_lines, draw_line,
-        draw_rectangle, draw_rectangle_lines, draw_text, draw_texture_ex, load_texture,
-        screen_height, screen_width, vec2,
+        BLACK, BLUE, Color, DrawTextureParams, GRAY, LIME, PINK, Rect, SKYBLUE, Texture2D, VIOLET,
+        WHITE, YELLOW, draw_circle, draw_circle_lines, draw_line, draw_rectangle,
+        draw_rectangle_lines, draw_text, draw_texture_ex, load_texture, screen_height,
+        screen_width, vec2,
     },
 };
 use tracing::warn;
@@ -35,7 +35,7 @@ const HUD_HEIGHT_PX: f32 = 48.0;
 const MIN_DRONE_PX: f32 = 4.0;
 const MIN_FINISH_PX: f32 = 6.0;
 /// Every drone gets the colour at index `drone_id % len`, so drones can be told apart.
-const DRONE_PALETTE: [Color; 7] = [GRAY, GREEN, LIME, SKYBLUE, BLUE, VIOLET, PINK];
+const DRONE_PALETTE: [Color; 6] = [GRAY, LIME, SKYBLUE, BLUE, VIOLET, PINK];
 
 /// Textures loaded once at startup. Any of them may be missing; the matching
 /// element is then drawn as a plain shape or colour.
@@ -107,7 +107,7 @@ impl Viewport {
 }
 
 /// Draw one frame of the whole world.
-pub fn draw(world: &World, assets: &Assets) {
+pub fn draw(world: &World, assets: &Assets, username: String) {
     draw_hud(world);
 
     let Some(view) = Viewport::fit(world) else {
@@ -121,13 +121,13 @@ pub fn draw(world: &World, assets: &Assets) {
     // Other drones first, so the player's own drone is drawn on top.
     for (&id, drone) in &world.drones {
         if Some(id) != world.drone_id {
-            draw_drone(&view, assets, id, drone, false);
+            draw_drone(&view, assets, id, username.clone(), drone, false);
         }
     }
     if let Some(id) = world.drone_id
         && let Some(drone) = world.drones.get(&id)
     {
-        draw_drone(&view, assets, id, drone, true);
+        draw_drone(&view, assets, id, username.clone(), drone, true);
     }
 }
 
@@ -140,12 +140,12 @@ fn draw_hud(world: &World) {
                 Some(d) => format!("{} (no active task)", d.status),
                 None => "waiting for a task".to_string(),
             };
-            format!("Drone #{id}: {state}   |   WASD / arrow keys to fly")
+            format!("Drone #{id}: {state}   |   use arrow keys to fly")
         }
     };
 
-    draw_text(&own_line, MARGIN_PX, 20.0, 22.0, WHITE);
-    draw_text(&world.status_line, MARGIN_PX, 42.0, 20.0, GRAY);
+    draw_text(&own_line, MARGIN_PX, 20.0, 22.0, GOLD);
+    draw_text(&world.status_line, MARGIN_PX, 42.0, 20.0, YELLOW);
 }
 
 fn draw_map(world: &World, view: &Viewport, assets: &Assets) {
@@ -242,14 +242,22 @@ fn draw_own_task(world: &World, view: &Viewport, assets: &Assets) {
     }
 }
 
-fn draw_drone(view: &Viewport, assets: &Assets, id: u32, drone: &DroneState, is_own: bool) {
+fn draw_drone(
+    view: &Viewport,
+    assets: &Assets,
+    id: u32,
+    username: String,
+    drone: &DroneState,
+    is_own: bool,
+) {
     let mut color = drone_color(id);
     if drone.status == DroneStatus::Completed {
         color.a = 0.5;
     }
-    let (sx, sy) = view.to_screen(drone.x, drone.y);
+    let (px, py) = drone.draw_pos();
+    let (sx, sy) = view.to_screen(px, py);
 
-    // Velocity indicator: where the drone will be in a quarter of a second.
+    // Velocity indicator
     let (tx, ty) = view.to_screen(drone.x + drone.vx * 0.25, drone.y + drone.vy * 0.25);
     draw_line(sx, sy, tx, ty, 2.0, color);
 
@@ -274,7 +282,7 @@ fn draw_drone(view: &Viewport, assets: &Assets, id: u32, drone: &DroneState, is_
         //     draw_circle_lines(sx, sy, radius + 3.0, 2.0, WHITE);
         // }
         draw_text(
-            &format!("#{id}"),
+            format!("#{username}"),
             sx + radius + 2.0,
             sy - radius,
             16.0,

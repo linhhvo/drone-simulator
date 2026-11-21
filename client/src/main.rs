@@ -52,13 +52,15 @@ async fn main() {
     let mut world = World::default();
     let assets = render::Assets::load().await;
 
-    cmd_tx.send((MsgType::Usr, username)).ok();
+    cmd_tx.send((MsgType::Usr, username.clone())).ok();
 
     let mut since_pos_sent = 0.0_f32;
     loop {
         // Drain everything the network received since the last frame
         while let Ok(ev) = event_rx.try_recv() {
-            world.to_state(ev);
+            if world.to_state(ev).is_err() {
+                return; // close GUI if disconnects
+            }
         }
 
         // Input and simulation
@@ -76,7 +78,7 @@ async fn main() {
 
         // Draw
         clear_background(BLACK);
-        render::draw(&world, &assets);
+        render::draw(&world, &assets, username.clone());
         next_frame().await;
     }
 }
