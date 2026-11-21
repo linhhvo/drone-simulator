@@ -4,10 +4,9 @@ use common::logic::{DroneStatus, FINISH_THRESHOLD, OBSTACLE_RADIUS};
 use macroquad::{
     color::{DARKGRAY, GOLD, MAROON},
     prelude::{
-        BLACK, BLUE, Color, DrawTextureParams, GRAY, LIME, PINK, Rect, SKYBLUE, Texture2D, VIOLET,
-        WHITE, YELLOW, draw_circle, draw_circle_lines, draw_line, draw_rectangle,
-        draw_rectangle_lines, draw_text, draw_texture_ex, load_texture, screen_height,
-        screen_width, vec2,
+        BLACK, BLUE, Color, DrawTextureParams, GRAY, Rect, SKYBLUE, Texture2D, VIOLET, WHITE,
+        YELLOW, draw_circle, draw_circle_lines, draw_rectangle, draw_rectangle_lines, draw_text,
+        draw_texture_ex, load_texture, screen_height, screen_width, vec2,
     },
 };
 use tracing::warn;
@@ -19,7 +18,7 @@ const BACKGROUND_TILE_PATHS: [&str; 3] = [
     "assets/tile-moss-2.png",
     "assets/tile-moss-3.png",
 ];
-const DRONE_TEXTURE_PATH: &str = "assets/drone_orange.png";
+const DRONE_TEXTURE_PATH: &str = "assets/drone.png";
 const OBSTACLE_TEXTURE_PATH: &str = "assets/mushroom.png";
 const FINISH_TEXTURE_PATH: &str = "assets/flag.png";
 
@@ -37,7 +36,7 @@ const HUD_HEIGHT_PX: f32 = 48.0;
 const MIN_DRONE_PX: f32 = 4.0;
 const MIN_FINISH_PX: f32 = 6.0;
 /// Every drone gets the colour at index `drone_id % len`, so drones can be told apart.
-const DRONE_PALETTE: [Color; 6] = [GRAY, LIME, SKYBLUE, BLUE, VIOLET, PINK];
+const DRONE_PALETTE: [Color; 7] = [WHITE, SKYBLUE, VIOLET, MAROON, GRAY, YELLOW, BLUE];
 const SPRITE_FACING: f32 = FRAC_PI_2;
 
 /// Textures loaded once at startup. Any of them may be missing; the matching

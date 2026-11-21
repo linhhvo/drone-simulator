@@ -28,10 +28,10 @@ use tokio_rustls::{
 };
 use tracing::{debug, info, warn};
 
-use crate::udp::{REGISTER_RETRY_INTERVAL, UdpChannel, is_newer};
-
-const DEFAULT_ADDR: &str = "localhost:2000";
-const DEFAULT_CERT_PATH: &str = "./cert/local_rootCA.crt";
+use crate::{
+    shared::{DEFAULT_ADDR, DEFAULT_CERT_PATH},
+    udp::{REGISTER_RETRY_INTERVAL, UdpChannel, is_newer},
+};
 
 pub enum NetworkEvent {
     Message(ProtocolMessage),
