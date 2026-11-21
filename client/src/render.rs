@@ -1,3 +1,5 @@
+use std::f32::consts::FRAC_PI_2;
+
 use common::logic::{DroneStatus, FINISH_THRESHOLD, OBSTACLE_RADIUS};
 use macroquad::{
     color::{DARKGRAY, GOLD, MAROON},
@@ -36,6 +38,7 @@ const MIN_DRONE_PX: f32 = 4.0;
 const MIN_FINISH_PX: f32 = 6.0;
 /// Every drone gets the colour at index `drone_id % len`, so drones can be told apart.
 const DRONE_PALETTE: [Color; 6] = [GRAY, LIME, SKYBLUE, BLUE, VIOLET, PINK];
+const SPRITE_FACING: f32 = FRAC_PI_2;
 
 /// Textures loaded once at startup. Any of them may be missing; the matching
 /// element is then drawn as a plain shape or colour.
@@ -211,7 +214,7 @@ fn draw_obstacles(world: &World, view: &Viewport, assets: &Assets) {
         let (sx, sy) = view.to_screen(x, y);
         let diameter = 2.0 * OBSTACLE_RADIUS * view.scale;
         match &assets.obstacle {
-            Some(texture) => draw_sprite(texture, sx, sy, diameter, WHITE),
+            Some(texture) => draw_sprite(texture, sx, sy, diameter, WHITE, 0.0),
             None => draw_circle(sx, sy, diameter / 2.0, MAROON),
         }
     }
@@ -232,7 +235,7 @@ fn draw_own_task(world: &World, view: &Viewport, assets: &Assets) {
     match &assets.finish {
         Some(texture) => {
             let size = (FINISH_SPRITE_UNITS * view.scale).max(MIN_SPRITE_PX);
-            draw_sprite(texture, fx, fy, size, WHITE);
+            draw_sprite(texture, fx, fy, size, WHITE, 0.0);
         }
         None => {
             let radius = (FINISH_THRESHOLD * view.scale).max(MIN_FINISH_PX);
@@ -257,16 +260,12 @@ fn draw_drone(
     let (px, py) = drone.draw_pos();
     let (sx, sy) = view.to_screen(px, py);
 
-    // Velocity indicator
-    let (tx, ty) = view.to_screen(drone.x + drone.vx * 0.25, drone.y + drone.vy * 0.25);
-    draw_line(sx, sy, tx, ty, 2.0, color);
-
     // Drawn radius in pixels, used to place the ring and the label.
     let radius = match &assets.drone {
         // The same texture for every drone; the tint colours it, so it should be white or grey.
         Some(texture) => {
             let size = (DRONE_SPRITE_UNITS * view.scale).max(MIN_SPRITE_PX);
-            draw_sprite(texture, sx, sy, size, color);
+            draw_sprite(texture, sx, sy, size, color, drone.heading - SPRITE_FACING);
             size / 2.0
         }
         None => {
@@ -297,7 +296,7 @@ fn drone_color(id: u32) -> Color {
 
 /// Draw `texture` centred on (cx, cy), `width_px` wide, keeping its aspect ratio.
 /// `tint` is multiplied with the texture's colours; `WHITE` leaves it unchanged.
-fn draw_sprite(texture: &Texture2D, cx: f32, cy: f32, width_px: f32, tint: Color) {
+fn draw_sprite(texture: &Texture2D, cx: f32, cy: f32, width_px: f32, tint: Color, rotation: f32) {
     let height_px = width_px * texture.height() / texture.width();
     draw_texture_ex(
         texture,
@@ -306,6 +305,7 @@ fn draw_sprite(texture: &Texture2D, cx: f32, cy: f32, width_px: f32, tint: Color
         tint,
         DrawTextureParams {
             dest_size: Some(vec2(width_px, height_px)),
+            rotation,
             ..Default::default()
         },
     );

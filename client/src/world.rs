@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    f32::consts::{FRAC_PI_2, PI, TAU},
     fmt::Display,
     str::FromStr,
 };
@@ -30,6 +31,12 @@ const EXTRAPOLATION_LIMIT: f32 = 0.25;
 const SMOOTHING_TAU: f32 = 0.1;
 /// A correction larger than this (map units) is a teleport rather than jitter, so it is shown immediately.
 const SNAP_DISTANCE: f32 = 5.0;
+/// Below this speed (map units/s) a drone keeps its previous heading.
+const MIN_HEADING_SPEED: f32 = 0.5;
+/// Time constant (seconds) of the turn animation.
+const TURN_TAU: f32 = 0.08;
+/// Heading of a freshly spawned drone: pointing up the screen.
+const INITIAL_HEADING: f32 = FRAC_PI_2;
 
 #[derive(Debug, Clone)]
 pub struct DroneState {
@@ -42,6 +49,7 @@ pub struct DroneState {
     pub since_update: f32, // seconds since the last POS for this drone
     offset_x: f32,
     offset_y: f32,
+    pub heading: f32,
 }
 
 impl DroneState {
@@ -56,6 +64,7 @@ impl DroneState {
             since_update: 0.0,
             offset_x: 0.0,
             offset_y: 0.0,
+            heading: INITIAL_HEADING,
         }
     }
 
@@ -71,12 +80,35 @@ impl DroneState {
             since_update: 0.0,
             offset_x: 0.0,
             offset_y: 0.0,
+            heading: INITIAL_HEADING,
         }
     }
+
     /// Position to draw at: the true position plus the fading correction.
     pub fn draw_pos(&self) -> (f32, f32) {
         (self.x + self.offset_x, self.y + self.offset_y)
     }
+
+    /// Ease the heading towards the direction of travel by the shortest arc.
+    fn turn_towards_velocity(&mut self, dt: f32) {
+        if self.vx.hypot(self.vy) < MIN_HEADING_SPEED {
+            return;
+        }
+        let target = self.vy.atan2(self.vx);
+        let mut diff = wrap_angle(target - self.heading);
+
+        // Velocity is more than 90° off the nose: aim the tail at it instead.
+        if diff.abs() > (FRAC_PI_2) {
+            diff = wrap_angle(diff + PI);
+        }
+
+        self.heading = wrap_angle(self.heading + diff * (1.0 - (-dt / TURN_TAU).exp()));
+    }
+}
+
+/// Wrap an angle into [-π, π).
+fn wrap_angle(a: f32) -> f32 {
+    (a + PI).rem_euclid(TAU) - PI
 }
 
 #[derive(Default)]
@@ -247,7 +279,11 @@ impl World {
     /// Advance the player's drone by `dt` seconds according to the keyboard input.
     /// Does nothing while the drone has no task.
     pub fn update(&mut self, dt: f32) {
-        self.extrapolate_remote_drones(dt.clamp(0.0, MAX_FRAME_DT));
+        let dt = dt.clamp(0.0, MAX_FRAME_DT);
+        self.extrapolate_remote_drones(dt);
+        for drone in self.drones.values_mut() {
+            drone.turn_towards_velocity(dt);
+        }
         if !self.has_map() {
             return;
         }
