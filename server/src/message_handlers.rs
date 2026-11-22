@@ -1,15 +1,20 @@
 use std::collections::HashMap;
 
-use tokio::sync::mpsc::Sender;
+use common::{
+    logic::{DroneStatus, Task},
+    message::{MsgType, ProtocolMessage},
+    payload::{CHAT_CHANNEL, PosPayload, SttPayload, TskPayload, UsrReply},
+};
+use tokio::sync::mpsc::{Sender, error::TrySendError};
 use tracing::{debug, warn};
 
 use crate::{
-    coordinator_client::{Task, get_coordinator_client_id, get_coordinator_client_tx},
-    drone::DroneStatus,
-    helper::{update_drone_position, validate_username},
+    coordinator_client::{get_coordinator_client_id, get_coordinator_client_tx},
+    helper::{broadcast_pos_groups, disconnect_client, update_drone_position},
     map::{DRONE_CLEARANCE, FINISH_CLEARANCE},
-    protocol::{ProtocolMessage, broadcast_msg, send_msg},
+    protocol::{broadcast_msg, send_msg},
     shared_state::{LockExt, SharedState},
+    validators::validate_username,
 };
 
 pub async fn handle_tst(
@@ -33,7 +38,14 @@ pub async fn handle_met(
         .lock_or_recover()
         .to_string()
         .map_err(|e| e.to_string())?;
-    return send_msg("MET", tx, Some(parsed_msg.id), metrics_json.as_str(), state).await;
+    return send_msg(
+        MsgType::Met,
+        tx,
+        Some(parsed_msg.id),
+        metrics_json.as_str(),
+        state,
+    )
+    .await;
 }
 /// Send an ERR response to the client if an username payload is missing or if the username is already taken
 /// Register user if username is valid and send a message to coordinator client to notify of a new idle drone
@@ -46,7 +58,7 @@ pub async fn handle_usr(
     if parsed_msg.payload.is_empty() {
         state.metrics.lock_or_recover().add_error_event();
         return send_msg(
-            "ERR",
+            MsgType::Err,
             tx,
             Some(parsed_msg.id),
             "missing username payload",
@@ -59,22 +71,37 @@ pub async fn handle_usr(
 
     match result {
         Ok(drone_id) => {
-            let payload = format!("{} {}", parsed_msg.payload, drone_id.unwrap_or(0));
-            send_msg("USR", tx, Some(parsed_msg.id), &payload, state).await?;
+            let token = state
+                .clients
+                .lock_or_recover()
+                .get(&client_id)
+                .map(|c| c.udp_token)
+                .unwrap_or(0);
+            let payload = UsrReply {
+                username: parsed_msg.payload,
+                drone_id: drone_id.unwrap_or(0),
+                udp_token: token,
+            }
+            .to_string();
+            send_msg(MsgType::Usr, tx, Some(parsed_msg.id), &payload, state).await?;
 
-            // check coordinator exists and send drone id to it
+            // check coordinator exists and send drone status to it
             if let Some(cc_tx) = get_coordinator_client_tx(state)
                 && let Some(d) = drone_id
             {
-                let payload = format!("{} {:?}", d, DroneStatus::IDLE);
-                if let Err(e) = send_msg("STT", &cc_tx, None, &payload, state).await {
+                let payload = SttPayload {
+                    drone_id: d,
+                    status: DroneStatus::Idle,
+                }
+                .to_string();
+                if let Err(e) = send_msg(MsgType::Stt, &cc_tx, None, &payload, state).await {
                     warn!("failed to send drone status to task coordinator: {e:?}");
                 }
             }
         }
         Err("already registered") => {
             send_msg(
-                "ERR",
+                MsgType::Err,
                 tx,
                 Some(parsed_msg.id),
                 "this client has already been registered",
@@ -84,7 +111,7 @@ pub async fn handle_usr(
         }
         Err(e) => {
             state.metrics.lock_or_recover().add_error_event();
-            send_msg("ERR", tx, Some(parsed_msg.id), e, state)
+            send_msg(MsgType::Err, tx, Some(parsed_msg.id), e, state)
                 .await
                 .ok();
             return Err(e.to_string());
@@ -101,12 +128,12 @@ pub async fn handle_msg(
     client_id: u64,
 ) -> Result<(), String> {
     // extract channel and content from payload
-    let parts: Vec<&str> = parsed_msg.payload.splitn(3, ' ').collect();
+    let parts: Vec<&str> = parsed_msg.payload.splitn(2, ' ').collect();
     // if can't extract both channel and chat content from the payload, send ERR message to client
     if parts.len() < 2 {
         state.metrics.lock_or_recover().add_error_event();
         warn!("missing information in payload");
-        return send_msg("ERR", tx, Some(parsed_msg.id), "missing information in payload -- payload format should be <channel_name> <chat_content>", state).await;
+        return send_msg(MsgType::Err, tx, Some(parsed_msg.id), "missing information in payload -- payload format should be <channel_name> <chat_content>", state).await;
     }
 
     let channel = parts[0];
@@ -119,7 +146,7 @@ pub async fn handle_msg(
         .and_then(|c| c.username());
     let Some(sender) = sender else {
         return send_msg(
-            "ERR",
+            MsgType::Err,
             tx,
             Some(parsed_msg.id),
             "user is not registered for this client",
@@ -132,11 +159,11 @@ pub async fn handle_msg(
         state,
         channel,
         None,
-        "MSG",
+        MsgType::Msg,
         format!("{sender} {channel} {content}"),
     ) {
         state.metrics.lock_or_recover().add_error_event();
-        return send_msg("ERR", tx, Some(parsed_msg.id), e, state).await;
+        return send_msg(MsgType::Err, tx, Some(parsed_msg.id), e, state).await;
     }
     Ok(())
 }
@@ -151,7 +178,7 @@ pub async fn handle_tsk(
     match get_coordinator_client_id(state) {
         Some(id) if id != client_id => {
             return send_msg(
-                "ERR",
+                MsgType::Err,
                 tx,
                 Some(parsed_msg.id),
                 "this client is not registered as a task coordinator",
@@ -161,7 +188,7 @@ pub async fn handle_tsk(
         }
         None => {
             return send_msg(
-                "ERR",
+                MsgType::Err,
                 tx,
                 Some(parsed_msg.id),
                 "no coordinator client registered",
@@ -173,24 +200,23 @@ pub async fn handle_tsk(
     };
 
     // get drone_id from message payload
-    let target_drone_id = parsed_msg.payload.split_whitespace().next().unwrap_or("");
-    if target_drone_id.is_empty() {
+    let Ok(target_drone_id) = parsed_msg.payload.trim().parse::<u32>() else {
         return send_msg(
-            "ERR",
+            MsgType::Err,
             tx,
             Some(parsed_msg.id),
-            "missing drone ID in payload",
+            "invalid drone ID",
             state,
         )
         .await;
-    }
+    };
 
     // Snapshot of where every drone currently is (including the target drone).
     let avoid_positions: Vec<(f32, f32)> = state
         .clients
         .lock_or_recover()
         .values()
-        .filter_map(|c| c.drone())
+        .filter_map(|c| c.drone)
         .flat_map(|d| std::iter::once((d.x, d.y)).chain(d.current_task.map(|t| (t.fin_x, t.fin_y))))
         .collect();
 
@@ -202,7 +228,7 @@ pub async fn handle_tsk(
 
     let Some((fin_x, fin_y)) = finish else {
         return send_msg(
-            "ERR",
+            MsgType::Err,
             tx,
             Some(parsed_msg.id),
             "could not find a free finish position",
@@ -215,14 +241,13 @@ pub async fn handle_tsk(
     // current position, and assign it, all under a single lock.
     let assigned = {
         let mut clients = state.clients.lock_or_recover();
-        let target_client = clients.values_mut().find(|c| {
-            c.drone()
-                .is_some_and(|d| d.drone_id.to_string() == target_drone_id)
-        });
+        let target_client = clients
+            .values_mut()
+            .find(|c| c.drone.is_some_and(|d| d.drone_id == target_drone_id));
         match target_client {
             None => Err("no client found for this drone id"),
             Some(c) => {
-                let (x, y) = c.drone().map(|d| (d.x, d.y)).unwrap_or((1.0, 1.0));
+                let (x, y) = c.drone.map(|d| (d.x, d.y)).unwrap_or((1.0, 1.0));
                 let task = Task::new(x, y, fin_x, fin_y);
                 c.assign_task(task).map(|()| (c.tx(), task))
             }
@@ -231,35 +256,51 @@ pub async fn handle_tsk(
 
     let (target_tx, new_task) = match assigned {
         Ok(result) => result,
-        Err(e) => return send_msg("ERR", tx, Some(parsed_msg.id), e, state).await,
+        Err(e) => return send_msg(MsgType::Err, tx, Some(parsed_msg.id), e, state).await,
     };
 
-    let new_payload = format!(
-        "{} {} {} {} {}",
-        target_drone_id, new_task.start_x, new_task.start_y, new_task.fin_x, new_task.fin_y
-    );
+    let new_payload = TskPayload {
+        drone_id: target_drone_id,
+        task: new_task,
+    };
 
-    if let Err(e) = send_msg("TSK", &target_tx, None, &new_payload, state).await {
-        send_msg("ERR", tx, Some(parsed_msg.id), &e, state).await?;
+    if let Err(e) = send_msg(
+        MsgType::Tsk,
+        &target_tx,
+        None,
+        &new_payload.to_string(),
+        state,
+    )
+    .await
+    {
+        return send_msg(MsgType::Err, tx, Some(parsed_msg.id), &e, state).await;
     }
 
     broadcast_msg(
         state,
-        "general",
+        CHAT_CHANNEL,
         None,
-        "STT",
-        format!("{} {:?}", target_drone_id, DroneStatus::STARTED),
+        MsgType::Stt,
+        SttPayload {
+            drone_id: target_drone_id,
+            status: DroneStatus::Started,
+        }
+        .to_string(),
     )
     .ok();
     broadcast_msg(
         state,
-        "general",
+        CHAT_CHANNEL,
         None,
-        "POS",
-        format!(
-            "{} {} {} {} {}",
-            target_drone_id, new_task.start_x, new_task.start_y, 0, 0
-        ),
+        MsgType::Pos,
+        PosPayload {
+            drone_id: target_drone_id,
+            x: new_task.start_x,
+            y: new_task.start_y,
+            vx: 0.0,
+            vy: 0.0,
+        }
+        .to_string(),
     )
     .ok();
 
@@ -279,16 +320,16 @@ pub async fn handle_lst(
 ) -> Result<(), String> {
     let mut drones: HashMap<u32, DroneStatus> = HashMap::new();
     for client in state.clients.lock_or_recover().values() {
-        if let Some(d) = client.drone() {
+        if let Some(d) = client.drone {
             drones.insert(d.drone_id, d.status);
         }
     }
 
     if let Ok(s) = serde_json::to_string(&drones) {
-        send_msg("LST", tx, Some(parsed_msg.id), &s, state).await?;
+        send_msg(MsgType::Lst, tx, Some(parsed_msg.id), &s, state).await?;
     } else {
         send_msg(
-            "ERR",
+            MsgType::Err,
             tx,
             Some(parsed_msg.id),
             "failed to deserialize drone list",
@@ -303,55 +344,93 @@ pub async fn handle_lst(
 pub async fn handle_pos(
     state: &SharedState,
     parsed_msg: ProtocolMessage,
-    tx: &Sender<ProtocolMessage>,
+    tx: Option<&Sender<ProtocolMessage>>,
     client_id: u64,
 ) -> Result<(), String> {
-    let status = match update_drone_position(state, client_id, &parsed_msg.payload) {
-        Ok(status) => status,
-        Err("no task assigned to this drone") => {
-            debug!("no task assigned");
+    let (pos_payload, status) = match update_drone_position(state, client_id, &parsed_msg.payload) {
+        Ok((p, s)) => (p, s),
+        Err(e) if e == "no task assigned" => {
+            debug!("no task assigned for this client");
             return Ok(());
         }
-        Err(e) => return send_msg("ERR", tx, Some(parsed_msg.id), e, state).await,
+        Err(e) => {
+            if let Some(t) = tx {
+                return send_msg(MsgType::Err, t, Some(parsed_msg.id), &e, state).await;
+            } else {
+                return Err(e.to_string());
+            }
+        }
     };
 
-    // Broadcast the position then the status change if the task finished
-    broadcast_msg(
-        state,
-        "general",
-        Some(client_id),
-        "POS",
-        parsed_msg.payload.clone(),
-    )
-    .ok();
+    // broadcast updated position via either UDP or TCP
+    let (udp_seq, udp_clients, tcp_clients) = broadcast_pos_groups(state, client_id);
 
-    if status == DroneStatus::COMPLETED {
-        let drone_id = parsed_msg
-            .payload
-            .split_whitespace()
-            .next()
-            .unwrap_or_default();
+    let payload =
+        ProtocolMessage::new(MsgType::Pos, udp_seq, pos_payload.to_string()).map_err(|e| {
+            warn!("failed to build POS broadcast: {e}");
+            "failed to build message"
+        })?;
+
+    // UDP
+    if let Some(udp_socket) = state.udp_socket.get() {
+        let bytes = payload.to_bytes();
+        for addr in udp_clients {
+            if let Err(e) = udp_socket.try_send_to(&bytes, addr) {
+                debug!("udp broadcast to {addr} failed: {e}");
+            }
+        }
+    }
+
+    // TCP fallback
+    let mut dropped = 0;
+    let mut unresponsive: Vec<u64> = Vec::new();
+
+    for (id, c_tx) in tcp_clients {
+        match c_tx.try_send(payload.clone()) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                warn!("client {id}'s channel is full, dropping POS");
+                dropped += 1;
+            }
+            Err(TrySendError::Closed(_)) => unresponsive.push(id),
+        }
+    }
+
+    if dropped > 0 {
+        let mut metrics = state.metrics.lock_or_recover();
+        for _ in 0..dropped {
+            metrics.add_error_event();
+        }
+    }
+    for id in unresponsive {
+        disconnect_client(state, id);
+    }
+
+    if status == DroneStatus::Completed {
         broadcast_msg(
             state,
-            "general",
+            CHAT_CHANNEL,
             None,
-            "STT",
-            format!("{drone_id} {status:?}"),
+            MsgType::Stt,
+            SttPayload {
+                drone_id: pos_payload.drone_id,
+                status: DroneStatus::Completed,
+            }
+            .to_string(),
         )
         .ok();
     }
     Ok(())
 }
 
-/// output drone state for server --- not an official message type --- ignore any error/bad practice in this function
-pub async fn handle_inf(state: &SharedState, parsed_msg: ProtocolMessage) -> Result<(), String> {
-    let clients = state.clients.lock_or_recover();
-    let drone = clients
-        .values()
-        .find(|c| c.drone().unwrap().drone_id.to_string() == parsed_msg.payload)
-        .unwrap()
-        .drone();
-
-    debug!("{:?}", drone.unwrap());
-    Ok(())
-}
+// pub async fn handle_inf(state: &SharedState, parsed_msg: ProtocolMessage) -> Result<(), String> {
+//     let clients = state.clients.lock_or_recover();
+//     let drone = clients
+//         .values()
+//         .find(|c| c.drone.unwrap().drone_id.to_string() == parsed_msg.payload)
+//         .unwrap()
+//         .drone;
+//
+//     debug!("{:?}", drone.unwrap());
+//     Ok(())
+// }

@@ -1,5 +1,10 @@
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
+use common::{
+    logic::DroneStatus,
+    message::{HEADER_LENGTH, MAX_MSG_LENGTH, MsgType, ProtocolMessage, parse_message},
+    payload::{CHAT_CHANNEL, SttPayload},
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     sync::mpsc,
@@ -11,15 +16,11 @@ use tracing::{debug, info, warn};
 
 use crate::{
     client::Client,
-    drone::DroneStatus,
     map::initialize_map,
     message_handlers::{
-        handle_inf, handle_lst, handle_met, handle_msg, handle_pos, handle_tsk, handle_tst,
-        handle_usr,
+        handle_lst, handle_met, handle_msg, handle_pos, handle_tsk, handle_tst, handle_usr,
     },
-    protocol::{
-        MAX_MSG_LENGTH, ProtocolMessage, broadcast_msg, parse_message, read_part, send_msg,
-    },
+    protocol::{broadcast_msg, read_part, send_msg},
     shared_state::{LockExt, SharedState},
 };
 
@@ -34,7 +35,7 @@ where
 {
     let (tx, mut rx) = mpsc::channel::<ProtocolMessage>(64);
     let client = Client::new(tx.clone(), address);
-    let cancel = client.cancel_token();
+    let cancel = client.cancel_token.clone();
     state.clients.lock_or_recover().insert(client_id, client);
 
     let (mut read_half, mut write_half) = tokio::io::split(socket);
@@ -116,13 +117,13 @@ where
 
         let msg_len = u32::from_be_bytes(msg_buf[..4].try_into().unwrap()) as usize;
         debug!(msg_len);
-        // If length is outside of bound [12, protocol::MAX_MSG_LENGTH], write ERR message to client
-        if !(12..=MAX_MSG_LENGTH).contains(&msg_len) {
+        // If length is outside of bound [HEADER_LENGTH, MAX_MSG_LENGTH], write ERR message to client
+        if !(HEADER_LENGTH..=MAX_MSG_LENGTH).contains(&msg_len) {
             warn!(msg_len, "invalid message length");
             state.metrics.lock_or_recover().add_error_event();
 
             // ignore Err sent from send_err because this branch is breaking out of the read loop anyway
-            send_msg("ERR", &tx, None, "invalid message length", &state)
+            send_msg(MsgType::Err, &tx, None, "invalid message length", &state)
                 .await
                 .ok();
             break;
@@ -151,7 +152,7 @@ where
                 warn!("failed to parse message: {:?}", e.err);
                 state.metrics.lock_or_recover().add_error_event();
 
-                send_msg("ERR", &tx, e.request_msg_id, e.err.as_str(), &state)
+                send_msg(MsgType::Err, &tx, e.request_msg_id, e.err.as_str(), &state)
                     .await
                     .ok();
                 break;
@@ -162,20 +163,18 @@ where
             client = address.to_string(),
             msg_id = parsed_msg.id,
             msg_length = parsed_msg.length,
-            msg_type = parsed_msg.message_type,
+            msg_type = %parsed_msg.message_type,
             "received message",
         );
 
-        let handler_result: Result<(), String> = match parsed_msg.message_type.as_str() {
-            "TST" => handle_tst(&tx, parsed_msg).await,
-            "MET" => handle_met(&state, parsed_msg, &tx).await,
-            "USR" => handle_usr(&state, parsed_msg, &tx, client_id).await,
-            "MSG" => handle_msg(&state, parsed_msg, &tx, client_id).await,
-            "TSK" => handle_tsk(&state, parsed_msg, &tx, client_id).await,
-            "LST" => handle_lst(&state, parsed_msg, &tx).await,
-            "POS" => handle_pos(&state, parsed_msg, &tx, client_id).await,
-            //temp message
-            "INF" => handle_inf(&state, parsed_msg).await,
+        let handler_result: Result<(), String> = match parsed_msg.message_type {
+            MsgType::Tst => handle_tst(&tx, parsed_msg).await,
+            MsgType::Met => handle_met(&state, parsed_msg, &tx).await,
+            MsgType::Usr => handle_usr(&state, parsed_msg, &tx, client_id).await,
+            MsgType::Msg => handle_msg(&state, parsed_msg, &tx, client_id).await,
+            MsgType::Tsk => handle_tsk(&state, parsed_msg, &tx, client_id).await,
+            MsgType::Lst => handle_lst(&state, parsed_msg, &tx).await,
+            MsgType::Pos => handle_pos(&state, parsed_msg, Some(&tx), client_id).await,
             _ => {
                 warn!("invalid message type");
                 Err(String::from("invalid message type"))
@@ -192,10 +191,14 @@ where
 
     // Send updated drone status to coordinator client
     if let Some(c) = removed_client
-        && let Some(d) = c.drone()
+        && let Some(d) = c.drone
     {
-        let payload = format!("{} {:#?}", d.drone_id, DroneStatus::DISCONNECTED);
-        broadcast_msg(&state, "general", None, "STT", payload).ok();
+        let payload = SttPayload {
+            drone_id: d.drone_id,
+            status: DroneStatus::Disconnected,
+        }
+        .to_string();
+        broadcast_msg(&state, CHAT_CHANNEL, None, MsgType::Stt, payload).ok();
     }
     info!("Removed client {} from state", address);
     Ok(())
