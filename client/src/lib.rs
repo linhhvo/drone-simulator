@@ -1,3 +1,4 @@
+pub mod chat_panel;
 pub mod input;
 pub mod network;
 pub mod render;

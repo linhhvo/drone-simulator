@@ -2,11 +2,13 @@ use std::io::IsTerminal;
 
 use clap::Parser;
 use client::{
+    input::poll_chat,
     network::{self, Args, Command, NetworkEvent},
     render,
     world::World,
 };
 use common::message::MsgType;
+use common::payload::CHAT_CHANNEL;
 use macroquad::prelude::*;
 use macroquad::window::Conf;
 use tokio::sync::mpsc::{channel, unbounded_channel};
@@ -56,6 +58,9 @@ async fn main() {
 
     let mut since_pos_sent = 0.0_f32;
     loop {
+        // Input and simulation
+        let dt = get_frame_time();
+
         // Drain everything the network received since the last frame
         while let Ok(ev) = event_rx.try_recv() {
             if world.to_state(ev).is_err() {
@@ -63,8 +68,12 @@ async fn main() {
             }
         }
 
-        // Input and simulation
-        let dt = get_frame_time();
+        if let Some(text) = poll_chat(&mut world.chat, dt) {
+            cmd_tx
+                .send((MsgType::Msg, format!("{CHAT_CHANNEL} {text}")))
+                .ok();
+        }
+
         world.update(dt);
 
         // Send POS at a fixed rate (~20 Hz), not every frame

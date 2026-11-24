@@ -14,7 +14,11 @@ use common::{
 };
 use tracing::warn;
 
-use crate::{input::input_direction, network::NetworkEvent};
+use crate::{
+    chat_panel::{ChatMessage, ChatState},
+    input::input_direction,
+    network::NetworkEvent,
+};
 
 /// keep speed below the server's limit so that rounding in the
 /// velocity we report can never trip the server-side speed check.
@@ -119,6 +123,7 @@ pub struct World {
     pub drone_id: Option<u32>,            // this client's drone
     pub drones: HashMap<u32, DroneState>, // drone_id -> DroneState
     pub status_line: String,
+    pub chat: ChatState,
     /// Drones that have disconnected. Drone ids are never reused by the server, so remembering
     /// them stops a late (UDP) POS from resurrecting a drone that already left.
     departed: HashSet<u32>,
@@ -176,6 +181,10 @@ impl World {
                     self.on_tsk(p);
                 }
             }
+            MsgType::Msg => match ChatMessage::parse(payload) {
+                Some(m) => self.chat.push(m),
+                None => warn!("invalid MSG payload: {payload:?}"),
+            },
             MsgType::Err => self.status_line = payload.to_string(),
             _ => {}
         }
@@ -296,7 +305,11 @@ impl World {
         };
 
         let (from_x, from_y) = (drone.x, drone.y);
-        let (dir_x, dir_y) = input_direction();
+        let (dir_x, dir_y) = if self.chat.is_focused() {
+            (0.0, 0.0)
+        } else {
+            input_direction()
+        };
         let mut vx = dir_x * DRONE_SPEED;
         let mut vy = dir_y * DRONE_SPEED;
         let (mut x, mut y) = (from_x, from_y);
