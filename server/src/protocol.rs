@@ -9,7 +9,7 @@ use tokio::{
 use tracing::{debug, info, warn};
 
 use crate::{
-    helper::disconnect_client,
+    helpers::disconnect_client,
     shared_state::{LockExt, SharedState},
 };
 
@@ -42,13 +42,10 @@ pub async fn send_msg(
     Ok(())
 }
 
-/// Sends one message of `msg_type` to every registered client in `channel`,
-/// optionally skipping `exclude` (e.g. the sender).
-/// Returns how many clients the message was queued for.
+/// Sends one message of `msg_type` to every registered client in `channel`
 pub fn broadcast_msg(
     state: &SharedState,
     channel: &str,
-    exclude: Option<u64>,
     msg_type: MsgType,
     payload: String,
 ) -> Result<(), &'static str> {
@@ -72,7 +69,7 @@ pub fn broadcast_msg(
     {
         let mut clients = state.clients.lock_or_recover();
         for (&id, client) in clients.iter_mut() {
-            if exclude == Some(id) || !client.is_registered() || !client.in_channel(channel) {
+            if !client.is_registered() || !client.in_channel(channel) {
                 continue;
             }
             let mut msg = template.clone();
@@ -143,112 +140,3 @@ pub async fn read_part<R: AsyncRead + Unpin>(
         }
     }
 }
-
-// #[cfg(test)]
-// mod tests {
-//     use super::*;
-//
-//     #[test]
-//     fn build_msg_valid() {
-//         let result = build_message(MsgType::Tst, Some(1), String::from("test"));
-//         let expected = ProtocolMessage {
-//             length: 16,
-//             id: 1,
-//             message_type: MsgType::Tst,
-//             payload: String::from("test"),
-//         };
-//         assert_eq!(result.unwrap(), expected);
-//     }
-//
-//     #[test]
-//     fn build_msg_invalid() {
-//         let result = build_message("CAT", Some(1), String::from("test"));
-//         assert_eq!(result.err().unwrap(), "invalid message type");
-//     }
-//
-//     #[test]
-//     fn parse_tst_msg_valid() {
-//         let expected = ProtocolMessage {
-//             length: 16,
-//             id: 2,
-//             message_type: String::from("TST"),
-//             payload: String::from("test"),
-//         };
-//         let bytes: Vec<u8> = vec![
-//             0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x02, 0x54, 0x53, 0x54, 0x20, 0x74, 0x65,
-//             0x73, 0x74,
-//         ];
-//
-//         let result = parse_message(expected.length, bytes);
-//
-//         assert_eq!(result.unwrap(), expected);
-//     }
-//
-//     #[test]
-//     fn parse_usr_msg_valid() {
-//         let expected = ProtocolMessage {
-//             length: 18,
-//             id: 3,
-//             message_type: String::from("USR"),
-//             payload: String::from("cookie"),
-//         };
-//         let bytes: Vec<u8> = vec![
-//             0x00, 0x00, 0x00, 0x12, 0x00, 0x00, 0x00, 0x03, 0x55, 0x53, 0x52, 0x20, 0x63, 0x6F,
-//             0x6F, 0x6B, 0x69, 0x65,
-//         ];
-//
-//         let result = parse_message(expected.length, bytes);
-//
-//         assert_eq!(result.unwrap(), expected);
-//     }
-//
-//     #[test]
-//     fn parse_chat_msg_valid() {
-//         let expected = ProtocolMessage {
-//             length: 22,
-//             id: 4,
-//             message_type: String::from("MSG"),
-//             payload: String::from("general hi"),
-//         };
-//         let bytes: Vec<u8> = vec![
-//             0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00, 0x04, 0x4D, 0x53, 0x47, 0x20, 0x67, 0x65,
-//             0x6E, 0x65, 0x72, 0x61, 0x6C, 0x20, 0x68, 0x69,
-//         ];
-//
-//         let result = parse_message(expected.length, bytes);
-//
-//         assert_eq!(result.unwrap(), expected);
-//     }
-//
-//     #[test]
-//     fn parse_msg_empty_payload() {
-//         let expected = ProtocolMessage {
-//             length: 12,
-//             id: 7,
-//             message_type: String::from("TST"),
-//             payload: String::from(""),
-//         };
-//         let bytes: Vec<u8> = vec![
-//             0x00, 0x00, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x07, 0x54, 0x53, 0x54, 0x20,
-//         ]; // no payload
-//         let result = parse_message(expected.length, bytes);
-//
-//         assert_eq!(result.unwrap(), expected);
-//     }
-//
-//     #[test]
-//     fn parse_msg_invalid_payload() {
-//         let expected = MsgReadError {
-//             request_msg_id: Some(6),
-//             err: String::from(format!(
-//                 "cannot convert payload bytes to string: invalid utf-8 sequence of 1 bytes from index 0",
-//             )),
-//         };
-//         let bytes: Vec<u8> = vec![
-//             0x00, 0x00, 0x00, 0x0D, 0x00, 0x00, 0x00, 0x06, 0x55, 0x53, 0x52, 0x20, 0xFF,
-//         ]; // last byte is invalid utf-8
-//         let result = parse_message(13, bytes);
-//
-//         assert_eq!(result.err().unwrap(), expected);
-//     }
-// }

@@ -9,8 +9,10 @@ use tokio::sync::mpsc::{Sender, error::TrySendError};
 use tracing::{debug, warn};
 
 use crate::{
-    coordinator_client::{get_coordinator_client_id, get_coordinator_client_tx},
-    helper::{broadcast_pos_groups, disconnect_client, update_drone_position},
+    helpers::{
+        broadcast_pos_groups, disconnect_client, get_coordinator_client_id,
+        get_coordinator_client_tx, update_drone_position,
+    },
     map::{DRONE_CLEARANCE, FINISH_CLEARANCE},
     protocol::{broadcast_msg, send_msg},
     shared_state::{LockExt, SharedState},
@@ -55,69 +57,36 @@ pub async fn handle_usr(
     tx: &Sender<ProtocolMessage>,
     client_id: u64,
 ) -> Result<(), String> {
-    if parsed_msg.payload.is_empty() {
-        state.metrics.lock_or_recover().add_error_event();
-        return send_msg(
-            MsgType::Err,
-            tx,
-            Some(parsed_msg.id),
-            "missing username payload",
-            state,
-        )
-        .await;
-    }
-
-    let result = validate_username(state, client_id, parsed_msg.payload.clone());
-
-    match result {
-        Ok(drone_id) => {
-            let token = state
-                .clients
-                .lock_or_recover()
-                .get(&client_id)
-                .map(|c| c.udp_token)
-                .unwrap_or(0);
-            let payload = UsrReply {
-                username: parsed_msg.payload,
-                drone_id: drone_id.unwrap_or(0),
-                udp_token: token,
-            }
-            .to_string();
-            send_msg(MsgType::Usr, tx, Some(parsed_msg.id), &payload, state).await?;
-
-            // check coordinator exists and send drone status to it
-            if let Some(cc_tx) = get_coordinator_client_tx(state)
-                && let Some(d) = drone_id
-            {
-                let payload = SttPayload {
-                    drone_id: d,
-                    status: DroneStatus::Idle,
-                }
-                .to_string();
-                if let Err(e) = send_msg(MsgType::Stt, &cc_tx, None, &payload, state).await {
-                    warn!("failed to send drone status to task coordinator: {e:?}");
-                }
-            }
-        }
-        Err("already registered") => {
-            send_msg(
-                MsgType::Err,
-                tx,
-                Some(parsed_msg.id),
-                "this client has already been registered",
-                state,
-            )
-            .await?
-        }
+    let username = parsed_msg.payload.trim();
+    let registration = match validate_username(state, client_id, username) {
+        Ok(r) => r,
         Err(e) => {
             state.metrics.lock_or_recover().add_error_event();
-            send_msg(MsgType::Err, tx, Some(parsed_msg.id), e, state)
-                .await
-                .ok();
-            return Err(e.to_string());
+            return send_msg(MsgType::Err, tx, Some(parsed_msg.id), &e.to_string(), state).await;
+        }
+    };
+
+    let payload = UsrReply {
+        username: username.to_string(),
+        drone_id: registration.0.unwrap_or(0),
+        udp_token: registration.1,
+    }
+    .to_string();
+    send_msg(MsgType::Usr, tx, Some(parsed_msg.id), &payload, state).await?;
+
+    // check coordinator exists and send drone status to it
+    if let Some(cc_tx) = get_coordinator_client_tx(state)
+        && let Some(d) = registration.0
+    {
+        let payload = SttPayload {
+            drone_id: d,
+            status: DroneStatus::Idle,
+        }
+        .to_string();
+        if let Err(e) = send_msg(MsgType::Stt, &cc_tx, None, &payload, state).await {
+            warn!("failed to send drone status to task coordinator: {e:?}");
         }
     }
-
     Ok(())
 }
 
@@ -128,7 +97,7 @@ pub async fn handle_msg(
     client_id: u64,
 ) -> Result<(), String> {
     // extract channel and content from payload
-    let parts: Vec<&str> = parsed_msg.payload.splitn(2, ' ').collect();
+    let parts: Vec<&str> = parsed_msg.payload.trim().splitn(2, ' ').collect();
     // if can't extract both channel and chat content from the payload, send ERR message to client
     if parts.len() < 2 {
         state.metrics.lock_or_recover().add_error_event();
@@ -158,7 +127,6 @@ pub async fn handle_msg(
     if let Err(e) = broadcast_msg(
         state,
         channel,
-        None,
         MsgType::Msg,
         format!("{sender} {channel} {content}"),
     ) {
@@ -279,7 +247,6 @@ pub async fn handle_tsk(
     broadcast_msg(
         state,
         CHAT_CHANNEL,
-        None,
         MsgType::Stt,
         SttPayload {
             drone_id: target_drone_id,
@@ -291,7 +258,6 @@ pub async fn handle_tsk(
     broadcast_msg(
         state,
         CHAT_CHANNEL,
-        None,
         MsgType::Pos,
         PosPayload {
             drone_id: target_drone_id,
@@ -332,7 +298,7 @@ pub async fn handle_lst(
             MsgType::Err,
             tx,
             Some(parsed_msg.id),
-            "failed to deserialize drone list",
+            "failed to serialize drone list",
             state,
         )
         .await?;
@@ -357,7 +323,7 @@ pub async fn handle_pos(
             if let Some(t) = tx {
                 return send_msg(MsgType::Err, t, Some(parsed_msg.id), &e, state).await;
             } else {
-                return Err(e.to_string());
+                return Err(e);
             }
         }
     };
@@ -410,7 +376,6 @@ pub async fn handle_pos(
         broadcast_msg(
             state,
             CHAT_CHANNEL,
-            None,
             MsgType::Stt,
             SttPayload {
                 drone_id: pos_payload.drone_id,
@@ -422,15 +387,3 @@ pub async fn handle_pos(
     }
     Ok(())
 }
-
-// pub async fn handle_inf(state: &SharedState, parsed_msg: ProtocolMessage) -> Result<(), String> {
-//     let clients = state.clients.lock_or_recover();
-//     let drone = clients
-//         .values()
-//         .find(|c| c.drone.unwrap().drone_id.to_string() == parsed_msg.payload)
-//         .unwrap()
-//         .drone;
-//
-//     debug!("{:?}", drone.unwrap());
-//     Ok(())
-// }

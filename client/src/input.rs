@@ -5,7 +5,7 @@ use macroquad::{
 
 use crate::chat_panel::ChatState;
 
-/// Unit-length direction (or zero) from the arrow keys / WASD.
+/// Unit-length direction (or zero) from the arrow keys
 /// Screen coordinates: y grows downwards, so "up" is negative y.
 pub fn input_direction() -> (f32, f32) {
     let dx = key_axis(&[KeyCode::Left], &[KeyCode::Right]);

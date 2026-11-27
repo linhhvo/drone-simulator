@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use common::payload::MsgPayload;
 use macroquad::{
     color::{Color, DARKGRAY, GOLD, GRAY, SKYBLUE, WHITE},
     math::Rect,
@@ -29,40 +30,16 @@ const FONT_SIZE: u16 = 16;
 const LINE_HEIGHT_PX: f32 = 18.0;
 const MESSAGE_GAP_PX: f32 = 4.0;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct ChatMessage {
-    pub sender: String,
-    pub content: String,
-}
-
-impl ChatMessage {
-    /// Parse the payload of a server MSG: `<sender> <channel> <content>`.
-    /// Returns `None` if a part is missing or the content is blank.
-    pub fn parse(payload: &str) -> Option<ChatMessage> {
-        let mut parts = payload.splitn(3, ' ');
-        let sender = parts.next().filter(|s| !s.is_empty())?;
-        let _channel = parts.next()?;
-        let content = parts.next()?.trim();
-        if content.is_empty() {
-            return None;
-        }
-        Some(ChatMessage {
-            sender: sender.to_string(),
-            content: content.to_string(),
-        })
-    }
-}
-
 #[derive(Default)]
 pub struct ChatState {
-    pub messages: VecDeque<ChatMessage>,
+    pub messages: VecDeque<MsgPayload>,
     input: String,
     focused: bool,
     backspace_held: f32,
 }
 
 impl ChatState {
-    pub fn push(&mut self, message: ChatMessage) {
+    pub fn push(&mut self, message: MsgPayload) {
         self.messages.push_back(message);
         while self.messages.len() > MAX_MESSAGES {
             self.messages.pop_front();
@@ -165,7 +142,7 @@ fn draw_input(chat: &ChatState, x: f32, top: f32, width: f32) {
 
     if chat.is_focused() {
         // Blinking cursor, twice a second.
-        let cursor = if (get_time() * 2.0) as u64 % 2 == 0 {
+        let cursor = if ((get_time() * 2.0) as u64).is_multiple_of(2) {
             "_"
         } else {
             " "
@@ -209,7 +186,7 @@ fn draw_messages(chat: &ChatState, own_name: &str, x: f32, width: f32, top: f32,
     }
 }
 
-fn sender_colour(message: &ChatMessage, own_name: &str) -> Color {
+fn sender_colour(message: &MsgPayload, own_name: &str) -> Color {
     if message.sender == own_name {
         SKYBLUE
     } else {
@@ -218,7 +195,7 @@ fn sender_colour(message: &ChatMessage, own_name: &str) -> Color {
 }
 
 /// `sender: content`, with anything the built-in font cannot draw replaced by `?`.
-fn display_text(message: &ChatMessage) -> String {
+fn display_text(message: &MsgPayload) -> String {
     format!("{}: {}", message.sender, message.content)
         .chars()
         .map(|c| {

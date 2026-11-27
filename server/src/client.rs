@@ -1,7 +1,6 @@
 use crate::drone::Drone;
 use common::{logic::Task, message::ProtocolMessage};
 use std::{
-    io,
     net::SocketAddr,
     time::{Duration, Instant},
 };
@@ -55,12 +54,7 @@ impl Client {
         self.cancel_token.cancel();
     }
 
-    pub fn register_user(
-        &mut self,
-        username: String,
-        channel: String,
-        drone_id: Option<u32>,
-    ) -> io::Result<()> {
+    pub fn register_user(&mut self, username: String, channel: String, drone_id: Option<u32>) {
         self.username = Some(username);
         self.channels.push(channel);
 
@@ -75,7 +69,6 @@ impl Client {
             drone = format!("{:?}", self.drone),
             "client info"
         );
-        Ok(())
     }
 
     pub fn next_msg_id(&mut self) -> u32 {

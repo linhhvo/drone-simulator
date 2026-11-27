@@ -8,7 +8,7 @@ use std::{
 };
 
 use clap::Parser;
-use client::shared::{DEFAULT_ADDR, DEFAULT_CERT_PATH, host_of, load_root_store, read_message};
+use client::connection::{DEFAULT_ADDR, DEFAULT_CERT_PATH, host_of, load_root_store, read_message};
 use common::{
     message::{
         MsgType::{self},
@@ -45,30 +45,36 @@ struct Args {
 
 /// Parse one line of operator input.
 fn parse_command(line: &str) -> Result<Command<'_>, String> {
-    let mut parts = line.split_whitespace();
-    let Some(name) = parts.next() else {
+    let line = line.trim();
+    if line.is_empty() {
         return Err("empty command".to_string());
-    };
+    }
+    let (name, rest) = line
+        .split_once(char::is_whitespace)
+        .map_or((line, ""), |(n, r)| (n, r.trim()));
 
     let command = match name.to_ascii_lowercase().as_str() {
         "tsk" => {
-            let raw = parts.next().ok_or("usage: tsk <drone_id>")?;
+            let mut args = rest.split_whitespace();
+            let raw = args.next().ok_or("usage: tsk <drone_id>")?;
             let id = raw
                 .parse::<u32>()
                 .map_err(|_| format!("invalid drone id '{raw}'"))?;
+            if args.next().is_some() {
+                return Err(format!("too many arguments for '{name}'"));
+            }
             Command::Tsk(id)
         }
-        "lst" => Command::Lst,
-        "tst" => match parts.next() {
-            Some(p) => Command::Tst(Some(&p)),
-            None => Command::Tst(None),
-        },
+        "lst" => {
+            if !rest.is_empty() {
+                return Err(format!("too many arguments for '{name}'"));
+            }
+            Command::Lst
+        }
+        // Everything after the command name is the echo text, spaces included.
+        "tst" => Command::Tst((!rest.is_empty()).then_some(rest)),
         other => return Err(format!("command {other} is not supported for this client")),
     };
-
-    if parts.next().is_some() {
-        return Err(format!("too many arguments for '{name}'"));
-    }
     Ok(command)
 }
 

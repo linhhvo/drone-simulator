@@ -1,14 +1,12 @@
 use common::{
     logic::{EDGE_MARGIN, MIN_OBSTACLE_DISTANCE},
     message::{MsgType, ProtocolMessage},
-    payload::{MapPayload, SttPayload},
+    payload::MapPayload,
 };
 use rand::random_range;
 use tokio::sync::mpsc::Sender;
 
 use crate::{
-    drone::Drone,
-    helper::drone_snapshot,
     protocol::send_msg,
     shared_state::{LockExt, SharedState},
 };
@@ -23,10 +21,9 @@ pub struct Map {
     pub height: f32,
     pub width: f32,
     pub obstacles: Vec<Obstacle>,
-    pub drones: Vec<Drone>,
 }
 
-/// the distance threshold for task completion is 0.5 from the finish coordinates
+/// the distance threshold for task completion is 0.75 from the finish coordinates
 /// so add a buffer area on top of the obstacle radius
 pub const FINISH_CLEARANCE: f32 = MIN_OBSTACLE_DISTANCE + 1.0;
 
@@ -51,16 +48,11 @@ impl Map {
             height: h,
             width: w,
             obstacles,
-            drones: Vec::new(),
         }
     }
 
     pub fn add_obstacle(&mut self, x: f32, y: f32) {
         self.obstacles.push(Obstacle { x, y });
-    }
-
-    pub fn add_drone(&mut self, drone: Drone) {
-        self.drones.push(drone);
     }
 
     /// True if (x, y) is at least `clearance` away from every obstacle
@@ -115,22 +107,5 @@ pub async fn initialize_map(
         send_msg(MsgType::Obs, tx, None, &format!("{} {}", o.x, o.y), state).await?;
     }
 
-    Ok(())
-}
-
-/// send a newly registered client the position and status of existing connected drones
-pub async fn send_drone_snapshot(
-    tx: &Sender<ProtocolMessage>,
-    state: &SharedState,
-    client_id: u64,
-) -> Result<(), String> {
-    for (pos, status) in drone_snapshot(state, client_id) {
-        let stt = SttPayload {
-            drone_id: pos.drone_id,
-            status,
-        };
-        send_msg(MsgType::Pos, tx, None, &pos.to_string(), state).await?;
-        send_msg(MsgType::Stt, tx, None, &stt.to_string(), state).await?;
-    }
     Ok(())
 }

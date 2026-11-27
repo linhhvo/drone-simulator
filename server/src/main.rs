@@ -33,9 +33,6 @@ const DEFAULT_CERT_PATH: &str = "./cert/server.crt";
 const DEFAULT_KEY_PATH: &str = "./cert/server.key";
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
-const MAP_HEIGHT: &str = "100";
-const MAP_WIDTH: &str = "100";
-
 #[derive(Parser)]
 #[command(version)]
 struct Args {
@@ -45,9 +42,9 @@ struct Args {
     cert: PathBuf,
     #[arg(long, value_name = "PATH", default_value = DEFAULT_KEY_PATH)]
     key: PathBuf,
-    #[arg(long, default_value= MAP_HEIGHT, value_parser=map_size_in_range)]
+    #[arg(long, default_value_t=100.0, value_parser=map_size_in_range)]
     map_height: f32,
-    #[arg(long, default_value=MAP_WIDTH, value_parser=map_size_in_range)]
+    #[arg(long, default_value_t=100.0, value_parser=map_size_in_range)]
     map_width: f32,
 }
 
@@ -95,7 +92,7 @@ async fn main() -> Result<()> {
     let args = Args::parse();
 
     // set up tracing for logging
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("debug"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
     tracing_subscriber::fmt()
         .with_env_filter(filter)

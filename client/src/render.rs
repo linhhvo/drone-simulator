@@ -13,7 +13,7 @@ use tracing::warn;
 
 use crate::{
     chat_panel::{self, panel_width},
-    world::{DRONE_RADIUS, DroneState, World},
+    world::{DRONE_DRAW_RADIUS, DroneState, World},
 };
 
 const BACKGROUND_TILE_PATHS: [&str; 3] = [
@@ -228,7 +228,7 @@ fn draw_obstacles(world: &World, view: &Viewport, assets: &Assets) {
     }
 }
 
-/// Mark the finish of the player's current task and a guide line towards it.
+/// Mark the finish of the player's current task
 fn draw_own_task(world: &World, view: &Viewport, assets: &Assets) {
     let Some(id) = world.drone_id else { return };
     let Some(drone) = world.drones.get(&id) else {
@@ -277,17 +277,14 @@ fn draw_drone(
             size / 2.0
         }
         None => {
-            let radius = (DRONE_RADIUS * view.scale).max(MIN_DRONE_PX);
+            let radius = (DRONE_DRAW_RADIUS * view.scale).max(MIN_DRONE_PX);
             draw_circle(sx, sy, radius, color);
             draw_circle_lines(sx, sy, radius, 1.0, BLACK);
             radius
         }
     };
 
-    // The player's own drone gets a ring, since colours are no longer reserved for it.
     if is_own {
-        //     draw_circle_lines(sx, sy, radius + 3.0, 2.0, WHITE);
-        // }
         draw_text(
             format!("#{username}"),
             sx + radius + 2.0,

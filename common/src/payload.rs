@@ -223,3 +223,125 @@ impl FromStr for UsrReply {
         Ok(payload)
     }
 }
+
+pub struct MsgPayload {
+    pub sender: String,
+    pub channel: String,
+    pub content: String,
+}
+
+impl Display for MsgPayload {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {} {}", self.sender, self.channel, self.content)
+    }
+}
+
+impl FromStr for MsgPayload {
+    type Err = PayloadError;
+    fn from_str(s: &str) -> Result<Self, PayloadError> {
+        let mut parts = s.splitn(3, ' ');
+        let payload = MsgPayload {
+            sender: next_field(&mut parts, "sender")?,
+            channel: next_field(&mut parts, "channel")?,
+            content: next_field(&mut parts, "content")?,
+        };
+
+        Ok(payload)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pos_reports_which_field_is_missing() {
+        let cases = [
+            ("", "drone_id"),
+            ("1", "x"),
+            ("1 2", "y"),
+            ("1 2 3", "vx"),
+            ("1 2 3 4", "vy"),
+        ];
+        for (input, field) in cases {
+            assert_eq!(
+                input.parse::<PosPayload>().err(),
+                Some(PayloadError::Missing(field)),
+                "input {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pos_rejects_non_numeric_fields() {
+        assert_eq!(
+            "1 abc 3 4 5".parse::<PosPayload>().err(),
+            Some(PayloadError::Invalid {
+                field: "x",
+                value: "abc".to_string()
+            })
+        );
+        assert_eq!(
+            "1 2 3 4 5,5".parse::<PosPayload>().err(),
+            Some(PayloadError::Invalid {
+                field: "vy",
+                value: "5,5".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn pos_rejects_bad_drone_ids() {
+        for bad in ["-1", "1.5", "abc", "4294967296"] {
+            let input = format!("{bad} 1 1 0 0");
+            assert!(
+                matches!(
+                    input.parse::<PosPayload>().err(),
+                    Some(PayloadError::Invalid {
+                        field: "drone_id",
+                        ..
+                    })
+                ),
+                "drone id {bad:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn pos_rejects_nan_and_infinity_in_every_float_field() {
+        for bad in ["NaN", "nan", "inf", "-inf", "infinity", "-Infinity"] {
+            for (idx, field) in ["x", "y", "vx", "vy"].into_iter().enumerate() {
+                let mut parts = ["1", "1", "1", "1", "1"].map(String::from);
+                parts[idx + 1] = bad.to_string();
+                let input = parts.join(" ");
+                assert_eq!(
+                    input.parse::<PosPayload>().err(),
+                    Some(PayloadError::NotFinite(field)),
+                    "input {input:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn usr_reply_rejects_bad_input() {
+        assert_eq!(
+            "".parse::<UsrReply>().err(),
+            Some(PayloadError::Missing("username"))
+        );
+        assert_eq!(
+            "cookie".parse::<UsrReply>().err(),
+            Some(PayloadError::Missing("drone_id"))
+        );
+        assert_eq!(
+            "cookie 1".parse::<UsrReply>().err(),
+            Some(PayloadError::Missing("udp_token"))
+        );
+        assert!(matches!(
+            "cookie 1 -5".parse::<UsrReply>().err(),
+            Some(PayloadError::Invalid {
+                field: "udp_token",
+                ..
+            })
+        ));
+    }
+}
