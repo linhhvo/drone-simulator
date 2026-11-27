@@ -1,4 +1,4 @@
-use std::sync::atomic::Ordering::Relaxed;
+use std::{fmt, sync::atomic::Ordering::Relaxed};
 
 use common::{
     logic::{EDGE_MARGIN, MAX_DRONE_SPEED},
@@ -6,6 +6,29 @@ use common::{
 };
 
 use crate::shared_state::{LockExt, SharedState};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RegisterError {
+    EmptyUsername,
+    ContainsWhitespace,
+    AlreadyRegistered,
+    UsernameTaken,
+    ClientNotFound,
+}
+
+impl fmt::Display for RegisterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::EmptyUsername => "missing username payload",
+            Self::ContainsWhitespace => "username cannot contain whitespace",
+            Self::AlreadyRegistered => "this client has already been registered",
+            Self::UsernameTaken => "username already taken",
+            Self::ClientNotFound => "client not found",
+        })
+    }
+}
+
+impl std::error::Error for RegisterError {}
 
 const MIN_MAP_SIZE: f32 = 100.0;
 const MAX_MAP_SIZE: f32 = 1_000.0;
@@ -26,36 +49,40 @@ pub fn map_size_in_range(s: &str) -> Result<f32, String> {
 pub fn validate_username(
     state: &SharedState,
     client_id: u64,
-    payload: String,
-) -> core::result::Result<Option<u32>, &'static str> {
+    payload: &str,
+) -> core::result::Result<(Option<u32>, u64), RegisterError> {
+    if payload.is_empty() {
+        return Err(RegisterError::EmptyUsername);
+    }
     if payload.contains(char::is_whitespace) {
-        return Err("username cannot contain whitespace");
+        return Err(RegisterError::ContainsWhitespace);
     }
 
     let mut clients = state.clients.lock_or_recover();
-    let username_taken = clients
+
+    // Own state first, so re-sending USR reports "already registered".
+    match clients.get(&client_id) {
+        None => return Err(RegisterError::ClientNotFound),
+        Some(c) if c.is_registered() => return Err(RegisterError::AlreadyRegistered),
+        Some(_) => {}
+    }
+
+    if clients
         .values()
-        .any(|c| c.username() == Some(payload.clone()));
-    if username_taken {
-        return Err("username already taken");
+        .any(|c| c.username() == Some(payload.to_string()))
+    {
+        return Err(RegisterError::UsernameTaken);
     }
 
-    let client = clients.get_mut(&client_id).ok_or("client not found")?;
-    if client.is_registered() {
-        return Err("already registered");
-    }
+    let drone_id = (payload != COORD_USERNAME).then(|| state.next_drone_id.fetch_add(1, Relaxed));
 
-    let drone_id = if payload == COORD_USERNAME {
-        None
-    } else {
-        Some(state.next_drone_id.fetch_add(1, Relaxed))
-    };
+    let client = clients
+        .get_mut(&client_id)
+        .ok_or(RegisterError::ClientNotFound)?;
+    let udp_token = client.udp_token;
+    client.register_user(payload.to_string(), CHAT_CHANNEL.to_string(), drone_id);
 
-    client
-        .register_user(payload, CHAT_CHANNEL.to_string(), drone_id)
-        .map_err(|_| "failed to register user")?;
-
-    Ok(drone_id)
+    Ok((drone_id, udp_token))
 }
 
 // Verify that the updated position coordinates are valid type and are within map bound

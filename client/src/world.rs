@@ -10,17 +10,16 @@ use common::{
         DroneStatus, EDGE_MARGIN, FINISH_THRESHOLD, MAX_DRONE_SPEED, MIN_OBSTACLE_DISTANCE, Task,
     },
     message::MsgType,
-    payload::{MapPayload, ObsPayload, PosPayload, SttPayload, TskPayload, UsrReply},
+    payload::{MapPayload, MsgPayload, ObsPayload, PosPayload, SttPayload, TskPayload, UsrReply},
 };
 use tracing::warn;
 
-use crate::{input::input_direction, network::NetworkEvent};
+use crate::{chat_panel::ChatState, input::input_direction, network::NetworkEvent};
 
 /// keep speed below the server's limit so that rounding in the
 /// velocity we report can never trip the server-side speed check.
 const DRONE_SPEED: f32 = 0.8 * MAX_DRONE_SPEED;
-pub const DRONE_RADIUS: f32 = 0.5;
-pub const MIN_COORD: f32 = 1.0;
+pub const DRONE_DRAW_RADIUS: f32 = 0.5;
 /// Upper bound on the simulation step so a frame hiccup cannot teleport the drone through things.
 const MAX_FRAME_DT: f32 = 0.1;
 /// Within this distance of the finish the drone counts as arrived and snaps onto it.
@@ -119,6 +118,7 @@ pub struct World {
     pub drone_id: Option<u32>,            // this client's drone
     pub drones: HashMap<u32, DroneState>, // drone_id -> DroneState
     pub status_line: String,
+    pub chat: ChatState,
     /// Drones that have disconnected. Drone ids are never reused by the server, so remembering
     /// them stops a late (UDP) POS from resurrecting a drone that already left.
     departed: HashSet<u32>,
@@ -176,6 +176,10 @@ impl World {
                     self.on_tsk(p);
                 }
             }
+            MsgType::Msg => match parse_payload::<MsgPayload>("MSG", payload) {
+                Some(m) => self.chat.push(m),
+                None => warn!("invalid MSG payload: {payload:?}"),
+            },
             MsgType::Err => self.status_line = payload.to_string(),
             _ => {}
         }
@@ -197,6 +201,10 @@ impl World {
     }
 
     fn on_pos(&mut self, p: PosPayload) {
+        if self.departed.contains(&p.drone_id) {
+            return;
+        }
+
         let drone = self
             .drones
             .entry(p.drone_id)
@@ -296,12 +304,14 @@ impl World {
         };
 
         let (from_x, from_y) = (drone.x, drone.y);
-        let (dir_x, dir_y) = input_direction();
+        let (dir_x, dir_y) = if self.chat.is_focused() {
+            (0.0, 0.0)
+        } else {
+            input_direction()
+        };
         let mut vx = dir_x * DRONE_SPEED;
         let mut vy = dir_y * DRONE_SPEED;
         let (mut x, mut y) = (from_x, from_y);
-
-        let dt = dt.clamp(0.0, MAX_FRAME_DT);
 
         // Axes are resolved separately so the drone slides along an obstacle instead of sticking.
         if vx != 0.0 {

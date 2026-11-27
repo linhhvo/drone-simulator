@@ -11,7 +11,10 @@ use macroquad::{
 };
 use tracing::warn;
 
-use crate::world::{DRONE_RADIUS, DroneState, World};
+use crate::{
+    chat_panel::{self, panel_width},
+    world::{DRONE_DRAW_RADIUS, DroneState, World},
+};
 
 const BACKGROUND_TILE_PATHS: [&str; 3] = [
     "assets/tile-moss-1.png",
@@ -86,7 +89,7 @@ impl Viewport {
         if !world.has_map() {
             return None;
         }
-        let avail_w = screen_width() - 2.0 * MARGIN_PX;
+        let avail_w = screen_width() - MARGIN_PX - panel_width() - 2.0 * MARGIN_PX;
         let avail_h = screen_height() - HUD_HEIGHT_PX - MARGIN_PX;
         if avail_w <= 0.0 || avail_h <= 0.0 {
             return None;
@@ -95,7 +98,7 @@ impl Viewport {
         let scale = (avail_w / world.map_w).min(avail_h / world.map_h);
         Some(Viewport {
             scale,
-            origin_x: (screen_width() - world.map_w * scale) / 2.0,
+            origin_x: MARGIN_PX + (avail_w - world.map_w * scale) / 2.0,
             origin_y: HUD_HEIGHT_PX + (avail_h - world.map_h * scale) / 2.0,
         })
     }
@@ -111,10 +114,11 @@ impl Viewport {
 /// Draw one frame of the whole world.
 pub fn draw(world: &World, assets: &Assets, username: String) {
     draw_hud(world);
-
     let Some(view) = Viewport::fit(world) else {
         return;
     };
+
+    chat_panel::draw_panel(&world.chat, &username, chat_rect(&view, world));
 
     draw_map(world, &view, assets);
     draw_obstacles(world, &view, assets);
@@ -142,7 +146,12 @@ fn draw_hud(world: &World) {
                 Some(d) => format!("{} (no active task)", d.status),
                 None => "waiting for a task".to_string(),
             };
-            format!("Drone #{id}: {state}   |   use arrow keys to fly")
+            let hint = if world.chat.is_focused() {
+                "chat: Enter to send, Esc to leave"
+            } else {
+                "arrow keys to fly, Enter to chat"
+            };
+            format!("Drone #{id}: {state}   |   {hint}")
         }
     };
 
@@ -219,7 +228,7 @@ fn draw_obstacles(world: &World, view: &Viewport, assets: &Assets) {
     }
 }
 
-/// Mark the finish of the player's current task and a guide line towards it.
+/// Mark the finish of the player's current task
 fn draw_own_task(world: &World, view: &Viewport, assets: &Assets) {
     let Some(id) = world.drone_id else { return };
     let Some(drone) = world.drones.get(&id) else {
@@ -268,17 +277,14 @@ fn draw_drone(
             size / 2.0
         }
         None => {
-            let radius = (DRONE_RADIUS * view.scale).max(MIN_DRONE_PX);
+            let radius = (DRONE_DRAW_RADIUS * view.scale).max(MIN_DRONE_PX);
             draw_circle(sx, sy, radius, color);
             draw_circle_lines(sx, sy, radius, 1.0, BLACK);
             radius
         }
     };
 
-    // The player's own drone gets a ring, since colours are no longer reserved for it.
     if is_own {
-        //     draw_circle_lines(sx, sy, radius + 3.0, 2.0, WHITE);
-        // }
         draw_text(
             format!("#{username}"),
             sx + radius + 2.0,
@@ -308,4 +314,15 @@ fn draw_sprite(texture: &Texture2D, cx: f32, cy: f32, width_px: f32, tint: Color
             ..Default::default()
         },
     );
+}
+
+/// Area on the right of the window reserved for the chat.
+fn chat_rect(view: &Viewport, world: &World) -> Rect {
+    let w = panel_width();
+    Rect::new(
+        screen_width() - MARGIN_PX - w,
+        view.origin_y,
+        w,
+        world.map_h * view.scale,
+    )
 }

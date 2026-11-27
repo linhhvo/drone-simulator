@@ -32,7 +32,7 @@ fn main() -> io::Result<()> {
     let mut socket = StreamOwned::new(conn, tcp);
 
     let body = String::from(
-        "{\"secure\":true,\"git-repo\":\"git@version.aalto.fi:vol1/c7260-project.git\",\"ports\": \"5141\", \"protocol\": \"base-3\"}",
+        "{\"secure\":true,\"git-repo\":\"git@version.aalto.fi:vol1/c7260-project.git\",\"ports\": \"5141\", \"protocol\": \"drone-1\"}",
     );
     let length = body.len();
 

@@ -1,37 +1,28 @@
-use std::{
-    collections::HashMap,
-    error::Error,
-    io,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, error::Error, path::PathBuf, sync::Arc, time::Duration};
 
 use clap::Parser;
 use common::{
-    message::{HEADER_LENGTH, MAX_MSG_LENGTH, MsgType, ProtocolMessage, parse_message},
+    message::{MsgType, ProtocolMessage},
     payload::{PosPayload, UsrReply},
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    io::AsyncWriteExt,
     net::TcpStream,
     sync::mpsc::{Sender, UnboundedReceiver, unbounded_channel},
     time::{MissedTickBehavior, interval, sleep},
 };
 use tokio_rustls::{
     TlsConnector,
-    rustls::{
-        ClientConfig, RootCertStore,
-        crypto::ring,
-        pki_types::{CertificateDer, ServerName, pem::PemObject},
-    },
+    rustls::{ClientConfig, crypto::ring, pki_types::ServerName},
 };
 use tracing::{debug, info, warn};
 
 use crate::{
-    shared::{DEFAULT_ADDR, DEFAULT_CERT_PATH},
+    connection::{DEFAULT_ADDR, DEFAULT_CERT_PATH, host_of, load_root_store, read_message},
     udp::{REGISTER_RETRY_INTERVAL, UdpChannel, is_newer},
 };
+
+const UDP_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
 pub enum NetworkEvent {
     Message(ProtocolMessage),
@@ -49,66 +40,6 @@ pub struct Args {
     pub addr: String,
     #[arg(short, long, value_name = "PATH", default_value = DEFAULT_CERT_PATH)]
     pub cert: PathBuf,
-}
-
-/// Load the PEM root CA certificate(s) at `path` into a trust store.
-fn load_root_store(path: &Path) -> Result<RootCertStore, String> {
-    let certs = CertificateDer::pem_file_iter(path)
-        .map_err(|e| format!("cannot read root CA file {}: {e}", path.display()))?;
-
-    let mut roots = RootCertStore::empty();
-    for cert in certs {
-        let cert = cert.map_err(|e| format!("invalid PEM in {}: {e}", path.display()))?;
-        roots
-            .add(cert)
-            .map_err(|e| format!("invalid root CA certificate in {}: {e}", path.display()))?;
-    }
-
-    if roots.is_empty() {
-        return Err(format!("no certificates found in {}", path.display()));
-    }
-    Ok(roots)
-}
-
-/// Host part of `<host>:<port>`, used as the TLS server name
-fn host_of(addr: &str) -> Result<&str, String> {
-    let (host, _port) = addr
-        .rsplit_once(':')
-        .ok_or_else(|| format!("invalid address '{addr}', expected <host>:<port>"))?;
-    Ok(host.trim_start_matches('[').trim_end_matches(']'))
-}
-
-/// Read one complete frame from the server.
-/// Returns `Ok(None)` if the server closed the connection between messages.
-async fn read_message<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Option<ProtocolMessage>> {
-    let mut len_buf = [0u8; 4];
-
-    // First byte: end-of-stream here means the server closed the connection.
-    // A server that drops the socket without a TLS close_notify shows up as
-    // UnexpectedEof; between messages that is still just a disconnect.
-    match reader.read(&mut len_buf[..1]).await {
-        Ok(0) => return Ok(None),
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e),
-    }
-    reader.read_exact(&mut len_buf[1..]).await?;
-
-    let length = u32::from_be_bytes(len_buf) as usize;
-    if !(HEADER_LENGTH..=MAX_MSG_LENGTH).contains(&length) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("server sent invalid message length: {length}"),
-        ));
-    }
-
-    let mut buf = vec![0u8; length];
-    buf[..4].copy_from_slice(&len_buf);
-    reader.read_exact(&mut buf[4..]).await?;
-
-    parse_message(length, buf)
-        .map(Some)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.err))
 }
 
 async fn connect_and_transmit(
@@ -176,6 +107,7 @@ async fn connect_and_transmit(
     let mut udp_acked = false;
     let mut pos_seq: u32 = 0;
     let mut last_pos_seq: HashMap<u32, u32> = HashMap::new();
+    let mut last_register = tokio::time::Instant::now();
     let mut register_timer = interval(REGISTER_RETRY_INTERVAL);
     register_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -197,16 +129,20 @@ async fn connect_and_transmit(
                 None => break, // game loop exited
             },
 
+            // receive UDP token from the TCP reader task
             Some(token) = token_rx.recv() => {
                 udp_token = Some(token);
             }
 
             // retry registration until the server acks it, then stop
-            _ = register_timer.tick(), if udp_token.is_some() && !udp_acked => {
-                if let Some(token) = udp_token
-                    && let Err(e) = udp.register(token).await
-                {
-                    debug!("udp register failed: {e}");
+            _ = register_timer.tick(), if udp_token.is_some() => {
+                if !udp_acked || last_register.elapsed() >= UDP_REFRESH_INTERVAL {
+                    last_register = tokio::time::Instant::now();
+                    if let Some(token) = udp_token
+                        && let Err(e) = udp.register(token).await
+                    {
+                        debug!("udp register failed: {e}");
+                    }
                 }
             }
 

@@ -83,7 +83,6 @@ impl std::fmt::Display for MsgType {
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct ProtocolMessage {
-    pub length: usize,
     pub id: u32,
     pub message_type: MsgType,
     pub payload: String,
@@ -95,22 +94,24 @@ impl ProtocolMessage {
         id: u32,
         payload: impl Into<String>,
     ) -> Result<ProtocolMessage, String> {
-        let payload = payload.into();
-        let length = HEADER_LENGTH + payload.len();
-        if length > MAX_MSG_LENGTH {
-            return Err(format!("message too long {}", length));
-        }
-        Ok(ProtocolMessage {
-            length,
+        let msg = ProtocolMessage {
             id,
             message_type: msg_type,
-            payload,
-        })
+            payload: payload.into(),
+        };
+        if msg.frame_len() > MAX_MSG_LENGTH {
+            return Err(format!("message too long {}", msg.frame_len()));
+        }
+        Ok(msg)
+    }
+
+    pub fn frame_len(&self) -> usize {
+        HEADER_LENGTH + self.payload.len()
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut msg_bytes: Vec<u8> = Vec::new();
-        msg_bytes.extend(&(self.length as u32).to_be_bytes());
+        let mut msg_bytes = Vec::with_capacity(self.frame_len());
+        msg_bytes.extend(&(self.frame_len() as u32).to_be_bytes());
         msg_bytes.extend(self.id.to_be_bytes());
         msg_bytes.extend(self.message_type.to_bytes());
         msg_bytes.extend(self.payload.as_bytes());
@@ -121,37 +122,34 @@ impl ProtocolMessage {
 pub const MAX_MSG_LENGTH: usize = 4096;
 pub const HEADER_LENGTH: usize = 12;
 
-/// Deconstruct bytes buffer to message header components and validate content: length, ID, message type, payload.
-/// Decode each component to corresponding readable types then returns a TcpMessage instance.
-pub fn parse_message(length: usize, msg_buf: Vec<u8>) -> Result<ProtocolMessage, MsgReadError> {
-    let id = u32::from_be_bytes(msg_buf[4..8].try_into().unwrap());
+/// Parse one complete frame. The caller has already checked the length field.
+pub fn parse_message(frame: &[u8]) -> Result<ProtocolMessage, MsgReadError> {
+    if frame.len() < HEADER_LENGTH {
+        return Err(MsgReadError {
+            request_msg_id: None,
+            err: "frame shorter than header".to_string(),
+        });
+    }
+    let id = u32::from_be_bytes(frame[4..8].try_into().unwrap());
 
-    let msg_type = match MsgType::from_bytes(&msg_buf[8..12]) {
-        Some(t) => t,
-        None => {
-            debug!("message type bytes: {:?}", &msg_buf[8..12]);
-            return Err(MsgReadError {
-                request_msg_id: Some(id),
-                err: "invalid message type".to_string(),
-            });
-        }
+    let Some(message_type) = MsgType::from_bytes(&frame[8..12]) else {
+        debug!("message type bytes: {:?}", &frame[8..12]);
+        return Err(MsgReadError {
+            request_msg_id: Some(id),
+            err: "invalid message type".to_string(),
+        });
     };
 
-    let payload = match str::from_utf8(&msg_buf[12..length]) {
-        Ok(p) => p.trim(),
-        Err(e) => {
-            return Err(MsgReadError {
-                request_msg_id: Some(id),
-                err: format!("cannot convert payload bytes to string: {}", e),
-            });
-        }
-    };
+    // No trim here: the payload is exactly what the sender wrote.
+    let payload = str::from_utf8(&frame[12..]).map_err(|e| MsgReadError {
+        request_msg_id: Some(id),
+        err: format!("cannot convert payload bytes to string: {e}"),
+    })?;
 
     Ok(ProtocolMessage {
-        length,
         id,
-        message_type: msg_type,
-        payload: String::from(payload),
+        message_type,
+        payload: payload.to_owned(),
     })
 }
 
@@ -167,5 +165,143 @@ pub fn parse_datagram(data: &[u8]) -> Result<ProtocolMessage, MsgReadError> {
             err: "invalid datagram".to_string(),
         });
     }
-    parse_message(data.len(), data.to_vec())
+    parse_message(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn msg_type_rejects_bad_bytes() {
+        assert_eq!(MsgType::from_bytes(b"XYZ "), None, "unknown type");
+        assert_eq!(
+            MsgType::from_bytes(b"TSTX"),
+            None,
+            "missing space terminator"
+        );
+        assert_eq!(MsgType::from_bytes(b"tst "), None, "lowercase");
+        assert_eq!(MsgType::from_bytes(b"TST"), None, "too short");
+        assert_eq!(MsgType::from_bytes(b"TST  "), None, "too long");
+        assert_eq!(MsgType::from_bytes(b""), None, "empty");
+        assert_eq!(
+            MsgType::from_bytes(&[0xFF, 0xFE, 0xFD, b' ']),
+            None,
+            "not UTF-8"
+        );
+    }
+
+    #[test]
+    fn msg_type_from_str_rejects_garbage() {
+        assert!("".parse::<MsgType>().is_err());
+        assert!("TS".parse::<MsgType>().is_err());
+        assert!("TSTT".parse::<MsgType>().is_err());
+        assert!("Tst".parse::<MsgType>().is_err());
+    }
+
+    #[test]
+    fn enforces_max_length_boundary() {
+        let max_payload = MAX_MSG_LENGTH - HEADER_LENGTH;
+
+        let at_limit = ProtocolMessage::new(MsgType::Tst, 1, "a".repeat(max_payload));
+        assert_eq!(at_limit.unwrap().frame_len(), MAX_MSG_LENGTH);
+
+        let over = ProtocolMessage::new(MsgType::Tst, 1, "a".repeat(max_payload + 1));
+        assert!(over.is_err());
+    }
+
+    #[test]
+    fn to_bytes_layout_is_valid() {
+        let m = ProtocolMessage::new(MsgType::Tst, 0x0102_0304, "test").unwrap();
+        assert_eq!(
+            m.to_bytes(),
+            vec![
+                0x00, 0x00, 0x00, 0x10, 0x01, 0x02, 0x03, 0x04, b'T', b'S', b'T', b' ', b't', b'e',
+                b's', b't',
+            ]
+        );
+    }
+
+    fn raw_frame(length: u32, id: u32, type_bytes: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend(length.to_be_bytes());
+        v.extend(id.to_be_bytes());
+        v.extend(type_bytes);
+        v.extend(payload);
+        v
+    }
+
+    #[test]
+    fn parse_message_reads_hand_built_frame() {
+        let frame = raw_frame(18, 3, b"USR ", b"cookie");
+        let m = parse_message(&frame).unwrap();
+        assert_eq!(m.id, 3);
+        assert_eq!(m.message_type, MsgType::Usr);
+        assert_eq!(m.payload, "cookie");
+        assert_eq!(m.frame_len(), 18);
+    }
+
+    #[test]
+    fn parse_message_reports_unknown_type_with_request_id() {
+        let err = parse_message(&raw_frame(12, 42, b"TSTX", b"")).unwrap_err();
+        assert_eq!(err.request_msg_id, Some(42));
+        assert_eq!(err.err, "invalid message type");
+    }
+
+    #[test]
+    fn parse_message_rejects_invalid_utf8_payload() {
+        let err = parse_message(&raw_frame(13, 6, b"USR ", &[0xFF])).unwrap_err();
+        assert_eq!(err.request_msg_id, Some(6));
+        assert!(
+            err.err
+                .starts_with("cannot convert payload bytes to string")
+        );
+    }
+
+    #[test]
+    fn datagram_rejects_empty_and_short_input() {
+        for len in 0..HEADER_LENGTH {
+            let data = vec![0u8; len];
+            let err = parse_datagram(&data).unwrap_err();
+            assert_eq!(err.err, "invalid datagram", "length {len}");
+            assert_eq!(err.request_msg_id, None);
+        }
+    }
+
+    #[test]
+    fn datagram_rejects_oversize_input() {
+        let len = MAX_MSG_LENGTH + 1;
+        let data = raw_frame(len as u32, 1, b"TST ", &vec![b'a'; len - HEADER_LENGTH]);
+        assert_eq!(data.len(), len);
+        assert!(parse_datagram(&data).is_err());
+    }
+
+    #[test]
+    fn datagram_rejects_length_field_larger_than_datagram() {
+        let data = raw_frame(100, 1, b"TST ", b"abc");
+        assert!(parse_datagram(&data).is_err());
+    }
+
+    #[test]
+    fn datagram_rejects_length_field_smaller_than_datagram() {
+        let data = raw_frame(13, 1, b"TST ", b"abc");
+        assert!(parse_datagram(&data).is_err());
+    }
+
+    #[test]
+    fn datagram_rejects_zero_and_huge_length_fields() {
+        assert!(parse_datagram(&raw_frame(0, 1, b"TST ", b"")).is_err());
+        assert!(parse_datagram(&raw_frame(u32::MAX, 1, b"TST ", b"")).is_err());
+    }
+
+    #[test]
+    fn padded_payload_round_trips_unchanged() {
+        for payload in ["hi hi   ", "  hi", " hi \n", "\n"] {
+            let sent = ProtocolMessage::new(MsgType::Tst, 7, payload).unwrap();
+            let bytes = sent.to_bytes();
+            let header_len = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
+            assert_eq!(header_len, bytes.len(), "payload {payload:?}");
+            assert_eq!(parse_message(&bytes).unwrap(), sent);
+        }
+    }
 }

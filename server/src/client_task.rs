@@ -116,7 +116,6 @@ where
         }
 
         let msg_len = u32::from_be_bytes(msg_buf[..4].try_into().unwrap()) as usize;
-        debug!(msg_len);
         // If length is outside of bound [HEADER_LENGTH, MAX_MSG_LENGTH], write ERR message to client
         if !(HEADER_LENGTH..=MAX_MSG_LENGTH).contains(&msg_len) {
             warn!(msg_len, "invalid message length");
@@ -143,7 +142,7 @@ where
             break;
         }
 
-        let parsed_msg = match parse_message(msg_len, msg_buf[..msg_len].to_vec()) {
+        let parsed_msg = match parse_message(&msg_buf[..msg_len]) {
             Ok(m) => {
                 state.metrics.lock_or_recover().add_message();
                 m
@@ -159,10 +158,10 @@ where
             }
         };
 
-        info!(
-            client = address.to_string(),
+        debug!(
+            client = %address,
             msg_id = parsed_msg.id,
-            msg_length = parsed_msg.length,
+            msg_length = parsed_msg.frame_len(),
             msg_type = %parsed_msg.message_type,
             "received message",
         );
@@ -198,7 +197,7 @@ where
             status: DroneStatus::Disconnected,
         }
         .to_string();
-        broadcast_msg(&state, CHAT_CHANNEL, None, MsgType::Stt, payload).ok();
+        broadcast_msg(&state, CHAT_CHANNEL, MsgType::Stt, payload).ok();
     }
     info!("Removed client {} from state", address);
     Ok(())

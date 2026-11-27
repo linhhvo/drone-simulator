@@ -3,7 +3,7 @@ use std::{net::SocketAddr, time::Duration};
 use common::{
     logic::DroneStatus,
     message::ProtocolMessage,
-    payload::{CHAT_CHANNEL, PosPayload},
+    payload::{CHAT_CHANNEL, COORD_USERNAME, PosPayload},
 };
 use tokio::sync::mpsc::Sender;
 use tracing::warn;
@@ -75,25 +75,20 @@ pub fn broadcast_pos_groups(
     (udp_seq, udp_clients, tcp_clients)
 }
 
-/// Position and status of every registered drone except the `exclude`.
-pub fn drone_snapshot(state: &SharedState, exclude: u64) -> Vec<(PosPayload, DroneStatus)> {
-    state
-        .clients
-        .lock_or_recover()
+pub fn get_coordinator_client_id(state: &SharedState) -> Option<u64> {
+    let clients = state.clients.lock_or_recover();
+
+    clients
         .iter()
-        .filter(|&(&id, _)| id != exclude)
-        .filter_map(|(_, c)| c.drone)
-        .map(|d| {
-            (
-                PosPayload {
-                    drone_id: d.drone_id,
-                    x: d.x,
-                    y: d.y,
-                    vx: d.vx,
-                    vy: d.vy,
-                },
-                d.status,
-            )
-        })
-        .collect()
+        .find(|c| c.1.username().is_some_and(|n| n == COORD_USERNAME))
+        .map(|c| *c.0)
+}
+
+pub fn get_coordinator_client_tx(state: &SharedState) -> Option<Sender<ProtocolMessage>> {
+    let clients = state.clients.lock_or_recover();
+
+    clients
+        .iter()
+        .find(|c| c.1.username().is_some_and(|n| n == COORD_USERNAME))
+        .map(|c| c.1.tx())
 }

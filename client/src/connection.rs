@@ -67,7 +67,7 @@ pub async fn read_message<R: AsyncRead + Unpin>(
     buf[..4].copy_from_slice(&len_buf);
     reader.read_exact(&mut buf[4..]).await?;
 
-    parse_message(length, buf)
+    parse_message(&buf)
         .map(Some)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.err))
 }
