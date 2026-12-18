@@ -31,7 +31,7 @@ pub enum NetworkEvent {
 
 pub type Command = (MsgType, String);
 
-#[derive(Parser)]
+#[derive(Clone, Parser)]
 #[command(version)]
 pub struct Args {
     #[arg(short, long, value_name = "USERNAME")]
