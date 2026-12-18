@@ -10,7 +10,6 @@ use clap::Parser;
 use server::{
     client_task::client_task,
     shared_state::{LockExt, SharedState},
-    validators::map_size_in_range,
 };
 use tokio::{
     net::{TcpListener, UdpSocket},
@@ -42,10 +41,6 @@ struct Args {
     cert: PathBuf,
     #[arg(long, value_name = "PATH", default_value = DEFAULT_KEY_PATH)]
     key: PathBuf,
-    #[arg(long, default_value_t=100.0, value_parser=map_size_in_range)]
-    map_height: f32,
-    #[arg(long, default_value_t=100.0, value_parser=map_size_in_range)]
-    map_width: f32,
 }
 
 /// Load the PEM certificate chain and private key and build a TLS acceptor from them.
@@ -100,7 +95,7 @@ async fn main() -> Result<()> {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
 
-    let shared_state = Arc::new(SharedState::new(args.map_height, args.map_width));
+    let shared_state = Arc::new(SharedState::new());
 
     debug!("server starting...");
 

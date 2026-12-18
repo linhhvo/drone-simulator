@@ -19,5 +19,3 @@ rustls = { version = "0.23", default-features = false, features = [
     "std",
     "tls12",
 ] }
-macroquad = "0"
-serde = { version = "1", features = ["derive"] }

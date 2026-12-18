@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
 use common::{
-    logic::{DroneStatus, Task},
+    logic::{DroneStatus, MAX_COORDINATE, MIN_COORDINATE, Task},
     message::{MsgType, ProtocolMessage},
-    payload::{CHAT_CHANNEL, PosPayload, SttPayload, TskPayload, UsrReply},
+    payload::{PosPayload, SttPayload, TskPayload, UsrReply},
 };
+use rand::random_range;
 use tokio::sync::mpsc::{Sender, error::TrySendError};
 use tracing::{debug, warn};
 
@@ -13,7 +14,6 @@ use crate::{
         broadcast_pos_groups, disconnect_client, get_coordinator_client_id,
         get_coordinator_client_tx, update_drone_position,
     },
-    map::{DRONE_CLEARANCE, FINISH_CLEARANCE},
     protocol::{broadcast_msg, send_msg},
     shared_state::{LockExt, SharedState},
     validators::validate_username,
@@ -90,52 +90,6 @@ pub async fn handle_usr(
     Ok(())
 }
 
-pub async fn handle_msg(
-    state: &SharedState,
-    parsed_msg: ProtocolMessage,
-    tx: &Sender<ProtocolMessage>,
-    client_id: u64,
-) -> Result<(), String> {
-    // extract channel and content from payload
-    let parts: Vec<&str> = parsed_msg.payload.trim().splitn(2, ' ').collect();
-    // if can't extract both channel and chat content from the payload, send ERR message to client
-    if parts.len() < 2 {
-        state.metrics.lock_or_recover().add_error_event();
-        warn!("missing information in payload");
-        return send_msg(MsgType::Err, tx, Some(parsed_msg.id), "missing information in payload -- payload format should be <channel_name> <chat_content>", state).await;
-    }
-
-    let channel = parts[0];
-    let content = parts[1];
-
-    let sender = state
-        .clients
-        .lock_or_recover()
-        .get(&client_id)
-        .and_then(|c| c.username());
-    let Some(sender) = sender else {
-        return send_msg(
-            MsgType::Err,
-            tx,
-            Some(parsed_msg.id),
-            "user is not registered for this client",
-            state,
-        )
-        .await;
-    };
-
-    if let Err(e) = broadcast_msg(
-        state,
-        channel,
-        MsgType::Msg,
-        format!("{sender} {channel} {content}"),
-    ) {
-        state.metrics.lock_or_recover().add_error_event();
-        return send_msg(MsgType::Err, tx, Some(parsed_msg.id), e, state).await;
-    }
-    Ok(())
-}
-
 pub async fn handle_tsk(
     state: &SharedState,
     parsed_msg: ProtocolMessage,
@@ -179,31 +133,8 @@ pub async fn handle_tsk(
         .await;
     };
 
-    // Snapshot of where every drone currently is (including the target drone).
-    let avoid_positions: Vec<(f32, f32)> = state
-        .clients
-        .lock_or_recover()
-        .values()
-        .filter_map(|c| c.drone)
-        .flat_map(|d| std::iter::once((d.x, d.y)).chain(d.current_task.map(|t| (t.fin_x, t.fin_y))))
-        .collect();
-
-    let finish = state.map.lock_or_recover().random_free_position(
-        FINISH_CLEARANCE,
-        &avoid_positions,
-        DRONE_CLEARANCE,
-    );
-
-    let Some((fin_x, fin_y)) = finish else {
-        return send_msg(
-            MsgType::Err,
-            tx,
-            Some(parsed_msg.id),
-            "could not find a free finish position",
-            state,
-        )
-        .await;
-    };
+    let fin_x = random_range(MIN_COORDINATE..MAX_COORDINATE);
+    let fin_y = random_range(MIN_COORDINATE..MAX_COORDINATE);
 
     // Find the target drone's client, build a task starting at that drone's
     // current position, and assign it, all under a single lock.
@@ -246,7 +177,6 @@ pub async fn handle_tsk(
 
     broadcast_msg(
         state,
-        CHAT_CHANNEL,
         MsgType::Stt,
         SttPayload {
             drone_id: target_drone_id,
@@ -257,7 +187,6 @@ pub async fn handle_tsk(
     .ok();
     broadcast_msg(
         state,
-        CHAT_CHANNEL,
         MsgType::Pos,
         PosPayload {
             drone_id: target_drone_id,
@@ -375,7 +304,6 @@ pub async fn handle_pos(
     if status == DroneStatus::Completed {
         broadcast_msg(
             state,
-            CHAT_CHANNEL,
             MsgType::Stt,
             SttPayload {
                 drone_id: pos_payload.drone_id,

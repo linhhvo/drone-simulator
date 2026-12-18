@@ -13,7 +13,7 @@ use tokio::{
 };
 
 fn new_state() -> Arc<SharedState> {
-    Arc::new(SharedState::new(100.0, 100.0))
+    Arc::new(SharedState::new())
 }
 
 /// Read one TCP frame: 4-byte length prefix, then the rest of the message.
@@ -32,7 +32,7 @@ async fn send_tcp(s: &mut DuplexStream, t: MsgType, id: u32, payload: &str) {
     s.write_all(&m.to_bytes()).await.unwrap();
 }
 
-/// Connect a `client_task`, skip the MAP/OBS greeting, send USR and return the parsed reply.
+/// Connect a `client_task`, send USR and return the parsed reply.
 /// The returned stream must stay alive, or the server drops the client.
 async fn register_over_tcp(
     state: &Arc<SharedState>,
@@ -42,11 +42,6 @@ async fn register_over_tcp(
     let (mut tcp, server_end) = duplex(64 * 1024);
     let addr: SocketAddr = format!("127.0.0.1:{}", 40_000 + client_id).parse().unwrap();
     tokio::spawn(client_task(client_id, Arc::clone(state), server_end, addr));
-
-    assert_eq!(read_frame(&mut tcp).await.message_type, MsgType::Map);
-    for _ in 0..state.map.lock().unwrap().obstacles.len() {
-        assert_eq!(read_frame(&mut tcp).await.message_type, MsgType::Obs);
-    }
 
     send_tcp(&mut tcp, MsgType::Usr, 1, name).await;
     let reply = read_frame(&mut tcp).await;
@@ -84,22 +79,6 @@ async fn recv_udp(sock: &UdpSocket) -> ProtocolMessage {
         .expect("timed out waiting for a datagram")
         .unwrap();
     parse_datagram(&buf[..n]).unwrap()
-}
-
-#[tokio::test]
-async fn chat_from_one_client_reaches_every_client() {
-    let state = new_state();
-    let (mut cookie, _) = register_over_tcp(&state, 1, "cookie").await;
-    let (mut eous, _) = register_over_tcp(&state, 2, "eous").await;
-
-    send_tcp(&mut cookie, MsgType::Msg, 2, "general hi eous").await;
-
-    // Both clients (sender included) get the broadcast
-    for client in [&mut cookie, &mut eous] {
-        let m = read_frame(client).await;
-        assert_eq!(m.message_type, MsgType::Msg);
-        assert_eq!(m.payload, "cookie general hi eous");
-    }
 }
 
 const UDP_CLIENTS: u64 = 5;

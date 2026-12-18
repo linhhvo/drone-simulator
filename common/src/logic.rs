@@ -5,13 +5,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+pub const MIN_COORDINATE: f32 = 0.0;
+pub const MAX_COORDINATE: f32 = 100.0;
 pub const FINISH_THRESHOLD: f32 = 0.75;
-pub const OBSTACLE_RADIUS: f32 = 3.0;
 pub const MAX_DRONE_SPEED: f32 = 20.0;
-pub const EDGE_MARGIN: f32 = OBSTACLE_RADIUS;
-pub const DRONE_COLLISION_RADIUS: f32 = 2.0;
-/// Closest a drone centre may get to an obstacle centre.
-pub const MIN_OBSTACLE_DISTANCE: f32 = OBSTACLE_RADIUS + DRONE_COLLISION_RADIUS;
 
 #[derive(PartialEq, Eq, Debug, Clone, Copy, Serialize, Deserialize)]
 pub enum DroneStatus {

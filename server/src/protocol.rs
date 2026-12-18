@@ -42,22 +42,12 @@ pub async fn send_msg(
     Ok(())
 }
 
-/// Sends one message of `msg_type` to every registered client in `channel`
+/// Sends one message of `msg_type` to every registered client
 pub fn broadcast_msg(
     state: &SharedState,
-    channel: &str,
     msg_type: MsgType,
     payload: String,
 ) -> Result<(), &'static str> {
-    let channel_exists = state
-        .available_channels
-        .lock_or_recover()
-        .iter()
-        .any(|c| c == channel);
-    if !channel_exists {
-        return Err("invalid channel");
-    }
-
     let template = ProtocolMessage::new(msg_type, 0, payload).map_err(|e| {
         warn!("failed to build {msg_type:?} broadcast: {e}");
         "failed to build message"
@@ -69,7 +59,7 @@ pub fn broadcast_msg(
     {
         let mut clients = state.clients.lock_or_recover();
         for (&id, client) in clients.iter_mut() {
-            if !client.is_registered() || !client.in_channel(channel) {
+            if !client.is_registered() {
                 continue;
             }
             let mut msg = template.clone();

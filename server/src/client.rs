@@ -15,7 +15,6 @@ pub struct Client {
     pub address: SocketAddr,
     pub cancel_token: CancellationToken,
     username: Option<String>,
-    channels: Vec<String>,
     message_id: u32,
     pub drone: Option<Drone>,
     pub udp_token: u64,
@@ -31,7 +30,6 @@ impl Client {
             address,
             cancel_token: CancellationToken::new(),
             username: None,
-            channels: Vec::new(),
             message_id: 0,
             drone: None,
             udp_token: random_u64(),
@@ -54,9 +52,8 @@ impl Client {
         self.cancel_token.cancel();
     }
 
-    pub fn register_user(&mut self, username: String, channel: String, drone_id: Option<u32>) {
+    pub fn register_user(&mut self, username: String, drone_id: Option<u32>) {
         self.username = Some(username);
-        self.channels.push(channel);
 
         if let Some(d) = drone_id {
             self.drone = Some(Drone::new(d));
@@ -65,7 +62,6 @@ impl Client {
         debug!(
             address = format!("{:?}", self.address),
             username = format!("{:?}", self.username),
-            channels = format!("{:?}", self.channels),
             drone = format!("{:?}", self.drone),
             "client info"
         );
@@ -79,10 +75,6 @@ impl Client {
 
     pub fn is_registered(&self) -> bool {
         self.username.is_some()
-    }
-
-    pub fn in_channel(&self, channel: &str) -> bool {
-        self.channels.iter().any(|c| c == channel)
     }
 
     pub fn assign_task(&mut self, task: Task) -> Result<(), &'static str> {
@@ -99,7 +91,6 @@ impl Client {
         debug!(
             address = format!("{:?}", self.address),
             username = format!("{:?}", self.username),
-            channels = format!("{:?}", self.channels),
             drone = format!("{:?}", self.drone),
             "client info"
         );

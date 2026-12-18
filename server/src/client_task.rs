@@ -3,7 +3,7 @@ use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use common::{
     logic::DroneStatus,
     message::{HEADER_LENGTH, MAX_MSG_LENGTH, MsgType, ProtocolMessage, parse_message},
-    payload::{CHAT_CHANNEL, SttPayload},
+    payload::SttPayload,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
@@ -16,10 +16,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     client::Client,
-    map::initialize_map,
-    message_handlers::{
-        handle_lst, handle_met, handle_msg, handle_pos, handle_tsk, handle_tst, handle_usr,
-    },
+    message_handlers::{handle_lst, handle_met, handle_pos, handle_tsk, handle_tst, handle_usr},
     protocol::{broadcast_msg, read_part, send_msg},
     shared_state::{LockExt, SharedState},
 };
@@ -67,14 +64,6 @@ where
         // Send TLS close_notify and close the write side once there is nothing left to send.
         let _ = write_half.shutdown().await;
     });
-
-    // send map info to client upon connection
-    if initialize_map(&tx, &state).await.is_err() {
-        state.metrics.lock_or_recover().add_error_event();
-        state.clients.lock_or_recover().remove(&client_id);
-        info!("Removed client {} from state", address);
-        return Ok(());
-    }
 
     loop {
         let mut msg_buf = vec![0u8; MAX_MSG_LENGTH];
@@ -170,7 +159,6 @@ where
             MsgType::Tst => handle_tst(&tx, parsed_msg).await,
             MsgType::Met => handle_met(&state, parsed_msg, &tx).await,
             MsgType::Usr => handle_usr(&state, parsed_msg, &tx, client_id).await,
-            MsgType::Msg => handle_msg(&state, parsed_msg, &tx, client_id).await,
             MsgType::Tsk => handle_tsk(&state, parsed_msg, &tx, client_id).await,
             MsgType::Lst => handle_lst(&state, parsed_msg, &tx).await,
             MsgType::Pos => handle_pos(&state, parsed_msg, Some(&tx), client_id).await,
@@ -188,7 +176,7 @@ where
     // Drop client connection
     let removed_client = state.clients.lock_or_recover().remove(&client_id);
 
-    // Send updated drone status to coordinator client
+    // Notify registered clients when a drone disconnects.
     if let Some(c) = removed_client
         && let Some(d) = c.drone
     {
@@ -197,7 +185,7 @@ where
             status: DroneStatus::Disconnected,
         }
         .to_string();
-        broadcast_msg(&state, CHAT_CHANNEL, MsgType::Stt, payload).ok();
+        broadcast_msg(&state, MsgType::Stt, payload).ok();
     }
     info!("Removed client {} from state", address);
     Ok(())

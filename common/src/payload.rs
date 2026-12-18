@@ -6,7 +6,6 @@ use std::{
 use crate::logic::{DroneStatus, Task};
 
 pub const COORD_USERNAME: &str = "coordinator";
-pub const CHAT_CHANNEL: &str = "general";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PayloadError {
@@ -148,56 +147,6 @@ impl FromStr for SttPayload {
     }
 }
 
-pub struct MapPayload {
-    pub height: f32,
-    pub width: f32,
-    pub obstacle_count: u32,
-}
-
-impl Display for MapPayload {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {} {}", self.height, self.width, self.obstacle_count)
-    }
-}
-
-impl FromStr for MapPayload {
-    type Err = PayloadError;
-    fn from_str(s: &str) -> Result<Self, PayloadError> {
-        let mut parts = s.split_whitespace();
-        let payload = MapPayload {
-            height: next_f32(&mut parts, "height")?,
-            width: next_f32(&mut parts, "width")?,
-            obstacle_count: next_field(&mut parts, "obstacle_count")?,
-        };
-
-        Ok(payload)
-    }
-}
-
-pub struct ObsPayload {
-    pub x: f32,
-    pub y: f32,
-}
-
-impl Display for ObsPayload {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {}", self.x, self.y)
-    }
-}
-
-impl FromStr for ObsPayload {
-    type Err = PayloadError;
-    fn from_str(s: &str) -> Result<Self, PayloadError> {
-        let mut parts = s.split_whitespace();
-        let payload = ObsPayload {
-            x: next_f32(&mut parts, "x")?,
-            y: next_f32(&mut parts, "y")?,
-        };
-
-        Ok(payload)
-    }
-}
-
 pub struct UsrReply {
     pub username: String,
     pub drone_id: u32,
@@ -224,31 +173,6 @@ impl FromStr for UsrReply {
     }
 }
 
-pub struct MsgPayload {
-    pub sender: String,
-    pub channel: String,
-    pub content: String,
-}
-
-impl Display for MsgPayload {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {} {}", self.sender, self.channel, self.content)
-    }
-}
-
-impl FromStr for MsgPayload {
-    type Err = PayloadError;
-    fn from_str(s: &str) -> Result<Self, PayloadError> {
-        let mut parts = s.splitn(3, ' ');
-        let payload = MsgPayload {
-            sender: next_field(&mut parts, "sender")?,
-            channel: next_field(&mut parts, "channel")?,
-            content: next_field(&mut parts, "content")?,
-        };
-
-        Ok(payload)
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;

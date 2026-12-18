@@ -3,7 +3,7 @@ use std::{net::SocketAddr, time::Duration};
 use common::{
     logic::DroneStatus,
     message::ProtocolMessage,
-    payload::{CHAT_CHANNEL, COORD_USERNAME, PosPayload},
+    payload::{COORD_USERNAME, PosPayload},
 };
 use tokio::sync::mpsc::Sender;
 use tracing::warn;
@@ -28,8 +28,7 @@ pub fn update_drone_position(
 ) -> Result<(PosPayload, DroneStatus), String> {
     let pos = payload.parse::<PosPayload>().map_err(|e| e.to_string())?;
 
-    // verify that the new position coordinates are valid numbers and within map bound
-    validate_move_position(state, pos.x, pos.y)?;
+    validate_move_position(pos.x, pos.y)?;
     validate_velocity(pos.vx, pos.vy)?;
 
     // verify that the client is updating position for its own drone
@@ -49,10 +48,12 @@ pub fn update_drone_position(
     Ok((pos, d.status))
 }
 
+type TcpRecipient = (u64, Sender<ProtocolMessage>);
+
 pub fn broadcast_pos_groups(
     state: &SharedState,
     sender_id: u64,
-) -> (u32, Vec<SocketAddr>, Vec<(u64, Sender<ProtocolMessage>)>) {
+) -> (u32, Vec<SocketAddr>, Vec<TcpRecipient>) {
     let clients = state.clients.lock_or_recover();
     let udp_seq = clients
         .get(&sender_id)
@@ -60,10 +61,10 @@ pub fn broadcast_pos_groups(
         .map_or(0, |d| d.udp_seq);
 
     let mut udp_clients = Vec::new();
-    let mut tcp_clients: Vec<(u64, Sender<ProtocolMessage>)> = Vec::new();
+    let mut tcp_clients = Vec::new();
 
     for (&id, client) in clients.iter() {
-        if id == sender_id || !client.is_registered() || !client.in_channel(CHAT_CHANNEL) {
+        if id == sender_id || !client.is_registered() {
             continue;
         }
         match client.live_udp_addr(Duration::from_secs(30)) {

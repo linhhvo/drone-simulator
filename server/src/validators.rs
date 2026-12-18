@@ -1,8 +1,8 @@
 use std::{fmt, sync::atomic::Ordering::Relaxed};
 
 use common::{
-    logic::{EDGE_MARGIN, MAX_DRONE_SPEED},
-    payload::{CHAT_CHANNEL, COORD_USERNAME},
+    logic::{MAX_COORDINATE, MAX_DRONE_SPEED, MIN_COORDINATE},
+    payload::COORD_USERNAME,
 };
 
 use crate::shared_state::{LockExt, SharedState};
@@ -29,20 +29,6 @@ impl fmt::Display for RegisterError {
 }
 
 impl std::error::Error for RegisterError {}
-
-const MIN_MAP_SIZE: f32 = 100.0;
-const MAX_MAP_SIZE: f32 = 1_000.0;
-
-pub fn map_size_in_range(s: &str) -> Result<f32, String> {
-    let v: f32 = s
-        .parse()
-        .map_err(|_| format!("`{s}` is not a valid number"))?;
-    if (MIN_MAP_SIZE..=MAX_MAP_SIZE).contains(&v) {
-        Ok(v)
-    } else {
-        Err(format!("must be between {MIN_MAP_SIZE} and {MAX_MAP_SIZE}"))
-    }
-}
 
 /// Check if username in request USR message is available and register if username is available
 /// Returns the ID of the client's newly assigned drone
@@ -80,24 +66,18 @@ pub fn validate_username(
         .get_mut(&client_id)
         .ok_or(RegisterError::ClientNotFound)?;
     let udp_token = client.udp_token;
-    client.register_user(payload.to_string(), CHAT_CHANNEL.to_string(), drone_id);
+    client.register_user(payload.to_string(), drone_id);
 
     Ok((drone_id, udp_token))
 }
 
-// Verify that the updated position coordinates are valid type and are within map bound
-pub fn validate_move_position(
-    state: &SharedState,
-    x_pos: f32,
-    y_pos: f32,
-) -> core::result::Result<(), &'static str> {
-    let map = state.map.lock_or_recover();
-    if !(EDGE_MARGIN..=map.width - EDGE_MARGIN).contains(&x_pos) {
-        return Err("x is out of map bound");
+pub fn validate_move_position(x_pos: f32, y_pos: f32) -> Result<(), &'static str> {
+    if !(MIN_COORDINATE..=MAX_COORDINATE).contains(&x_pos) {
+        return Err("x is out of bounds");
     }
 
-    if !(EDGE_MARGIN..=map.height - EDGE_MARGIN).contains(&y_pos) {
-        return Err("y is out of map bound");
+    if !(MIN_COORDINATE..=MAX_COORDINATE).contains(&y_pos) {
+        return Err("y is out of bounds");
     }
 
     Ok(())

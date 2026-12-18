@@ -126,7 +126,7 @@ async fn connect_and_transmit(
                     let bytes = ProtocolMessage::new(t, id, p)?.to_bytes();
                     write_half.write_all(&bytes).await?;
                 }
-                None => break, // game loop exited
+                None => break,
             },
 
             // receive UDP token from the TCP reader task
