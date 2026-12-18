@@ -21,6 +21,8 @@ use crate::{
     shared_state::{LockExt, SharedState},
 };
 
+const CLIENT_QUEUE_CAPACITY: usize = 64;
+
 pub async fn client_task<S>(
     client_id: u64,
     state: Arc<SharedState>,
@@ -30,7 +32,7 @@ pub async fn client_task<S>(
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
-    let (tx, mut rx) = mpsc::channel::<ProtocolMessage>(64);
+    let (tx, mut rx) = mpsc::channel::<ProtocolMessage>(CLIENT_QUEUE_CAPACITY);
     let client = Client::new(tx.clone(), address);
     let cancel = client.cancel_token.clone();
     state.clients.lock_or_recover().insert(client_id, client);

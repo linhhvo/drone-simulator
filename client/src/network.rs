@@ -79,29 +79,23 @@ async fn connect_and_transmit(
 
     let (mut read_half, mut write_half) = tokio::io::split(tls);
 
-    // The TCP reader hands the UDP token (from the USR reply) to the main loop.
+    // Keep partial TCP reads alive across select iterations. The reader is
+    // dropped with the connection, including on shutdown or a failed write.
     let (token_tx, mut token_rx) = unbounded_channel::<u64>();
-
-    let tx = event_tx.clone();
-    let mut reader = tokio::spawn(async move {
-        loop {
-            match read_message(&mut read_half).await {
-                Ok(Some(m)) => {
-                    if m.message_type == MsgType::Usr
-                        && let Ok(reply) = m.payload.parse::<UsrReply>()
-                    {
-                        token_tx.send(reply.udp_token).ok();
-                    }
-                    // other message types
-                    if tx.send(NetworkEvent::Message(m)).await.is_err() {
-                        return Ok(());
-                    }
-                }
-                Ok(None) => return Ok(()),
-                Err(e) => return Err(e),
+    let reader = async {
+        while let Some(m) = read_message(&mut read_half).await? {
+            if m.message_type == MsgType::Usr
+                && let Ok(reply) = m.payload.parse::<UsrReply>()
+            {
+                token_tx.send(reply.udp_token).ok();
+            }
+            if event_tx.send(NetworkEvent::Message(m)).await.is_err() {
+                break;
             }
         }
-    });
+        Ok::<(), std::io::Error>(())
+    };
+    tokio::pin!(reader);
 
     let mut udp_token: Option<u64> = None;
     let mut udp_acked = false;
@@ -134,7 +128,7 @@ async fn connect_and_transmit(
                 udp_token = Some(token);
             }
 
-            // retry registration until the server acks it, then stop
+            // Retry until acknowledged, then refresh the UDP registration.
             _ = register_timer.tick(), if udp_token.is_some() => {
                 if !udp_acked || last_register.elapsed() >= UDP_REFRESH_INTERVAL {
                     last_register = tokio::time::Instant::now();
@@ -148,7 +142,7 @@ async fn connect_and_transmit(
 
             udp_msg = udp.recv() => match udp_msg {
                 Ok(Some(m)) => match m.message_type {
-                    MsgType::Udp => {
+                    MsgType::Udp if udp_token.is_some_and(|token| m.payload.parse() == Ok(token)) => {
                         if !udp_acked {
                             info!("UDP channel established");
                         }
@@ -171,7 +165,8 @@ async fn connect_and_transmit(
             },
 
             res = &mut reader => {
-                return res?.map_err(Into::into);
+                res?;
+                break;
             }
         }
     }

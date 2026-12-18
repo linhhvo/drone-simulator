@@ -81,7 +81,7 @@ fn parse_command(line: &str) -> Result<Command<'_>, String> {
 async fn read_loop<R: AsyncRead + Unpin>(mut reader: R) -> io::Result<()> {
     while let Some(msg) = read_message(&mut reader).await? {
         match msg.message_type {
-            MsgType::Usr => info!("[USR  id={}] registered as '{}'", msg.id, msg.payload),
+            MsgType::Usr => info!("[USR  id={}] registered as '{COORD_USERNAME}'", msg.id),
             MsgType::Stt => match msg.payload.parse::<SttPayload>() {
                 Ok(p) => info!("[STT] drone #{} is now {}", p.drone_id, p.status),
                 Err(e) => warn!("invalid STT payload '{}': {e}", msg.payload),

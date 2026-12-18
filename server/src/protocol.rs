@@ -27,7 +27,7 @@ pub async fn send_msg(
     let id = id.unwrap_or_else(stdrandom::random_u32);
     match ProtocolMessage::new(msg_type, id, payload) {
         Ok(m) => {
-            debug!(%msg_type, id, payload, "sent message");
+            debug!(%msg_type, id, "queueing message");
             if let Err(e) = tx.send(m).await {
                 warn!("failed to send {:?} message: {:?}", msg_type, e);
                 return Err("failed to send message".to_string());
