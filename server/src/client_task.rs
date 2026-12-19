@@ -44,24 +44,34 @@ where
     let writer_cancel = cancel.clone();
     task::spawn(async move {
         loop {
-            tokio::select! {
+            let msg = tokio::select! {
                 _ = writer_cancel.cancelled() => break,
-            m = rx.recv() => {
-                let Some(m) = m else {break};
-                match timeout(Duration::from_secs(5), write_half.write_all(&m.to_bytes())).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
-                    warn!("failed to send message to client: {:?}", e);
-                    state_for_writer.metrics.lock_or_recover().add_error_event();
-                    break;
-                }
-                Err(_) => {
-                    warn!("write to client timed out");
-                    break;
-                }
-                }
+                msg = rx.recv() => msg,
+            };
+            let Some(msg) = msg else { break };
+            match timeout(
+                Duration::from_secs(5),
+                write_half.write_all(&msg.to_bytes()),
+            )
+            .await
+            {
+                Ok(Ok(())) => continue,
+                Ok(Err(e)) => match e.kind() {
+                    io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted => {
+                        debug!("client {address} disconnected: {e}");
+                    }
+                    _ => {
+                        warn!("failed to send message to client {address}: {e}");
+                        state_for_writer.metrics.lock_or_recover().add_error_event();
+                    }
+                },
+                Err(_) => warn!("write to client {address} timed out"),
             }
-            }
+            // A failed writer can no longer reply, even if the peer keeps sending.
+            writer_cancel.cancel();
+            return;
         }
         // Send TLS close_notify and close the write side once there is nothing left to send.
         let _ = write_half.shutdown().await;
@@ -71,22 +81,17 @@ where
         let mut msg_buf = vec![0u8; MAX_MSG_LENGTH];
 
         // Wait for the first byte of the next message. An idle client is fine: no timeout here.
-        // If the client is forced disconnected (i.e. can't receive task or broadcast message), cancel read task
-        let got_first_byte = tokio::select! {
-            _ = cancel.cancelled() => {
-                info!("client {address} was disconnected by the server");
-                break;
-            }
-            ok = read_part(
+        if !read_part(
             &mut read_half,
             &mut msg_buf[..1],
             None,
             false,
             &state,
             address,
-        ) => ok,
-        };
-        if !got_first_byte {
+            &cancel,
+        )
+        .await
+        {
             break;
         }
 
@@ -100,6 +105,7 @@ where
             true,
             &state,
             address,
+            &cancel,
         )
         .await
         {
@@ -127,6 +133,7 @@ where
             true,
             &state,
             address,
+            &cancel,
         )
         .await
         {

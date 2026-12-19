@@ -11,7 +11,7 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use crate::network::{Command, NetworkEvent};
+use crate::network::{Command, NetworkEvent, SessionError};
 
 const DRONE_SPEED: f32 = 10.0;
 const TELEMETRY_INTERVAL: Duration = Duration::from_millis(50);
@@ -52,41 +52,57 @@ impl Flight {
     }
 }
 
-async fn next_message(events: &mut Receiver<NetworkEvent>) -> Result<ProtocolMessage, String> {
+async fn next_message(
+    events: &mut Receiver<NetworkEvent>,
+) -> Result<ProtocolMessage, SessionError> {
     match events.recv().await {
         Some(NetworkEvent::Message(msg)) => Ok(msg),
         Some(NetworkEvent::Disconnected(reason)) => Err(reason),
-        None => Err("Network task stopped".into()),
+        None => Err(SessionError::Fatal("Network task stopped".into())),
     }
 }
 
-pub async fn run(
-    username: String,
-    commands: UnboundedSender<Command>,
-    mut events: Receiver<NetworkEvent>,
-) -> Result<(), String> {
+pub async fn register(
+    username: &str,
+    commands: &UnboundedSender<Command>,
+    events: &mut Receiver<NetworkEvent>,
+) -> Result<u32, SessionError> {
     commands
-        .send((MsgType::Usr, username.clone()))
-        .map_err(|e| e.to_string())?;
-    let drone_id = loop {
-        let msg = next_message(&mut events).await?;
+        .send((MsgType::Usr, username.to_owned()))
+        .map_err(|e| SessionError::Retryable(e.to_string()))?;
+    loop {
+        let msg = next_message(events).await?;
         match msg.message_type {
             MsgType::Usr => {
                 let reply = msg
                     .payload
                     .parse::<UsrReply>()
-                    .map_err(|_| "Invalid registration reply")?;
+                    .map_err(|_| SessionError::Fatal("Invalid registration reply".into()))?;
                 if reply.username != username.trim() || reply.drone_id == 0 {
-                    return Err("Unexpected registration identity".into());
+                    return Err(SessionError::Fatal(
+                        "Unexpected registration identity".into(),
+                    ));
                 }
-                break reply.drone_id;
+                let drone_id = reply.drone_id;
+                info!(%username, drone_id, "Registered, waiting for task");
+                return Ok(drone_id);
             }
-            MsgType::Err => return Err(format!("Registration failed: {}", msg.payload)),
+            MsgType::Err => {
+                return Err(SessionError::Fatal(format!(
+                    "Registration failed: {}",
+                    msg.payload
+                )));
+            }
             _ => continue,
         }
-    };
-    info!(%username, drone_id, "Registered, waiting for task");
+    }
+}
 
+pub async fn run(
+    drone_id: u32,
+    commands: UnboundedSender<Command>,
+    mut events: Receiver<NetworkEvent>,
+) -> Result<(), SessionError> {
     let mut flight: Option<Flight> = None;
     let mut ticker = interval(TELEMETRY_INTERVAL);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -119,7 +135,8 @@ pub async fn run(
             _ = ticker.tick(), if flight.is_some() => {
                 let pos = flight.as_ref().unwrap().position(drone_id);
                 debug!(%pos, "Reporting position");
-                commands.send((MsgType::Pos, pos.to_string())).map_err(|e| e.to_string())?;
+                commands.send((MsgType::Pos, pos.to_string()))
+                    .map_err(|e| SessionError::Retryable(e.to_string()))?;
             }
         }
     }

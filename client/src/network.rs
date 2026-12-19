@@ -1,4 +1,4 @@
-use std::{collections::HashMap, error::Error, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashMap, io, path::PathBuf, sync::Arc, time::Duration};
 
 use clap::Parser;
 use common::{
@@ -9,7 +9,7 @@ use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,
     sync::mpsc::{Sender, UnboundedReceiver, unbounded_channel},
-    time::{MissedTickBehavior, interval, sleep},
+    time::{MissedTickBehavior, interval, sleep, timeout},
 };
 use tokio_rustls::{
     TlsConnector,
@@ -23,10 +23,30 @@ use crate::{
 };
 
 const UDP_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug)]
+pub enum SessionError {
+    Retryable(String),
+    Fatal(String),
+}
+
+impl From<io::Error> for SessionError {
+    fn from(error: io::Error) -> Self {
+        use io::ErrorKind::*;
+        match error.kind() {
+            ConnectionRefused | ConnectionReset | ConnectionAborted | NotConnected | BrokenPipe
+            | UnexpectedEof | TimedOut | Interrupted | NetworkDown | NetworkUnreachable
+            | HostUnreachable | AddrNotAvailable => Self::Retryable(error.to_string()),
+            _ => Self::Fatal(error.to_string()),
+        }
+    }
+}
 
 pub enum NetworkEvent {
     Message(ProtocolMessage),
-    Disconnected(String),
+    Disconnected(SessionError),
 }
 
 pub type Command = (MsgType, String);
@@ -46,36 +66,36 @@ async fn connect_and_transmit(
     args: Args,
     mut cmd_rx: UnboundedReceiver<Command>,
     event_tx: &Sender<NetworkEvent>,
-) -> Result<(), Box<dyn Error>> {
+) -> Result<(), SessionError> {
     // Trust only the given root CA, and verify the server's certificate against it.
-    let roots = load_root_store(&args.cert)?;
+    let roots = load_root_store(&args.cert).map_err(SessionError::Fatal)?;
     let tls_config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
-        .with_safe_default_protocol_versions()?
+        .with_safe_default_protocol_versions()
+        .map_err(|e| SessionError::Fatal(e.to_string()))?
         .with_root_certificates(roots)
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(tls_config));
 
-    let host = host_of(&args.addr)?;
+    let host = host_of(&args.addr).map_err(SessionError::Fatal)?;
     let server_name = ServerName::try_from(host.to_string())
-        .map_err(|e| format!("invalid server name '{host}': {e}"))?;
+        .map_err(|e| SessionError::Fatal(format!("invalid server name '{host}': {e}")))?;
 
-    let tcp = TcpStream::connect(&args.addr)
-        .await
-        .map_err(|e| format!("Failed to connect to {}: {e}", args.addr))?;
-
-    let server_addr = tcp.peer_addr()?;
-
-    let tls = connector
-        .connect(server_name, tcp)
-        .await
-        .map_err(|e| format!("TLS handshake with {} failed: {e}", args.addr))?;
+    let connect = async {
+        let tcp = TcpStream::connect(&args.addr).await?;
+        connector.connect(server_name, tcp).await
+    };
+    let tls = tokio::select! {
+        _ = event_tx.closed() => return Ok(()),
+        result = timeout(CONNECTION_TIMEOUT, connect) => result
+            .map_err(|_| SessionError::Retryable(format!("connection to {} timed out", args.addr)))??,
+    };
     info!(
         "Connected to {} over TLS (root CA: {})",
         args.addr,
         args.cert.display()
     );
 
-    let udp = UdpChannel::connect(server_addr).await?;
+    let udp = UdpChannel::connect(tls.get_ref().0.peer_addr()?).await?;
 
     let (mut read_half, mut write_half) = tokio::io::split(tls);
 
@@ -104,6 +124,9 @@ async fn connect_and_transmit(
     let mut last_register = tokio::time::Instant::now();
     let mut register_timer = interval(REGISTER_RETRY_INTERVAL);
     register_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // USR supplies the token. UDP acknowledgement is optional and has its own retry loop.
+    let registration_timeout = sleep(REGISTRATION_TIMEOUT);
+    tokio::pin!(registration_timeout);
 
     loop {
         tokio::select! {
@@ -117,7 +140,7 @@ async fn connect_and_transmit(
                 }
                 Some((t, p)) => {
                     let id = stdrandom::random_u32();
-                    let bytes = ProtocolMessage::new(t, id, p)?.to_bytes();
+                    let bytes = ProtocolMessage::new(t, id, p).map_err(SessionError::Fatal)?.to_bytes();
                     write_half.write_all(&bytes).await?;
                 }
                 None => break,
@@ -126,6 +149,9 @@ async fn connect_and_transmit(
             // receive UDP token from the TCP reader task
             Some(token) = token_rx.recv() => {
                 udp_token = Some(token);
+            }
+            _ = &mut registration_timeout, if udp_token.is_none() => {
+                return Err(SessionError::Retryable("registration timed out".into()));
             }
 
             // Retry until acknowledged, then refresh the UDP registration.
@@ -180,8 +206,8 @@ pub async fn run_network(
     event_tx: Sender<NetworkEvent>,
 ) {
     let reason = match connect_and_transmit(args, cmd_rx, &event_tx).await {
-        Ok(()) => "connection closed".to_string(),
-        Err(e) => e.to_string(),
+        Ok(()) => SessionError::Retryable("connection closed".into()),
+        Err(e) => e,
     };
 
     event_tx.send(NetworkEvent::Disconnected(reason)).await.ok();

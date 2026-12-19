@@ -6,6 +6,7 @@ use tokio::{
     sync::mpsc::{Sender, error::TrySendError},
     time::{Instant, timeout_at},
 };
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use crate::{
@@ -89,8 +90,8 @@ pub fn broadcast_msg(
     Ok(())
 }
 
-/// Reads exactly `buf.len()` bytes, giving up at `deadline` if one is given.
-/// Returns false when the connection should be dropped, after logging and counting why.
+/// Read exactly `buf.len()` bytes unless the session is cancelled or the deadline expires.
+/// Returns false when the connection should be dropped.
 /// `mid_frame` says whether part of a message has already arrived.
 pub async fn read_part<R: AsyncRead + Unpin>(
     read_half: &mut R,
@@ -99,9 +100,11 @@ pub async fn read_part<R: AsyncRead + Unpin>(
     mid_frame: bool,
     state: &SharedState,
     address: SocketAddr,
+    cancel: &CancellationToken,
 ) -> bool {
+    let read = cancel.run_until_cancelled(read_half.read_exact(buf));
     let result = match deadline {
-        Some(d) => match timeout_at(d, read_half.read_exact(buf)).await {
+        Some(d) => match timeout_at(d, read).await {
             Ok(r) => r,
             Err(_) => {
                 warn!("timed out waiting for the rest of a message from {address}");
@@ -109,8 +112,9 @@ pub async fn read_part<R: AsyncRead + Unpin>(
                 return false;
             }
         },
-        None => read_half.read_exact(buf).await,
+        None => read.await,
     };
+    let Some(result) = result else { return false };
 
     match result {
         Ok(_) => true,
