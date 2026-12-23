@@ -62,11 +62,9 @@ pub struct Args {
     pub cert: PathBuf,
 }
 
-async fn connect_and_transmit(
-    args: Args,
-    mut cmd_rx: UnboundedReceiver<Command>,
-    event_tx: &Sender<NetworkEvent>,
-) -> Result<(), SessionError> {
+pub async fn connect_tls(
+    args: &Args,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, SessionError> {
     // Trust only the given root CA, and verify the server's certificate against it.
     let roots = load_root_store(&args.cert).map_err(SessionError::Fatal)?;
     let tls_config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
@@ -84,10 +82,19 @@ async fn connect_and_transmit(
         let tcp = TcpStream::connect(&args.addr).await?;
         connector.connect(server_name, tcp).await
     };
+    Ok(timeout(CONNECTION_TIMEOUT, connect)
+        .await
+        .map_err(|_| SessionError::Retryable(format!("connection to {} timed out", args.addr)))??)
+}
+
+async fn connect_and_transmit(
+    args: Args,
+    mut cmd_rx: UnboundedReceiver<Command>,
+    event_tx: &Sender<NetworkEvent>,
+) -> Result<(), SessionError> {
     let tls = tokio::select! {
         _ = event_tx.closed() => return Ok(()),
-        result = timeout(CONNECTION_TIMEOUT, connect) => result
-            .map_err(|_| SessionError::Retryable(format!("connection to {} timed out", args.addr)))??,
+        result = connect_tls(&args) => result?,
     };
     info!(
         "Connected to {} over TLS (root CA: {})",
@@ -175,8 +182,9 @@ async fn connect_and_transmit(
                         udp_acked = true;
                     }
                     MsgType::Pos => {
-                        if let Ok(p) = m.payload.parse::<PosPayload>()
-                            && is_newer(&mut last_pos_seq, p.drone_id, m.id)
+                        // The supervisor orders both transports together and forgets departing IDs.
+                        if args.username == common::SUPERVISOR_USERNAME ||
+                            m.payload.parse::<PosPayload>().is_ok_and(|p| is_newer(&mut last_pos_seq, p.drone_id, m.id))
                         {
                             event_tx.try_send(NetworkEvent::Message(m)).ok();
                         }

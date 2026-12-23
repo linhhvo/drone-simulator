@@ -3,16 +3,13 @@ use std::{io, net::SocketAddr};
 use common::message::{MsgType, ProtocolMessage};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
-    sync::mpsc::{Sender, error::TrySendError},
+    sync::mpsc::Sender,
     time::{Instant, timeout_at},
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use crate::{
-    helpers::disconnect_client,
-    shared_state::{LockExt, SharedState},
-};
+use crate::shared_state::{LockExt, SharedState};
 
 /// Build and send message to the client
 pub async fn send_msg(
@@ -40,53 +37,6 @@ pub async fn send_msg(
             return Err("failed to build message".to_string());
         }
     }
-    Ok(())
-}
-
-/// Sends one message of `msg_type` to every registered client
-pub fn broadcast_msg(
-    state: &SharedState,
-    msg_type: MsgType,
-    payload: String,
-) -> Result<(), &'static str> {
-    let template = ProtocolMessage::new(msg_type, 0, payload).map_err(|e| {
-        warn!("failed to build {msg_type:?} broadcast: {e}");
-        "failed to build message"
-    })?;
-
-    let mut dropped = 0;
-    let mut unresponsive: Vec<u64> = Vec::new();
-
-    {
-        let mut clients = state.clients.lock_or_recover();
-        for (&id, client) in clients.iter_mut() {
-            if !client.is_registered() {
-                continue;
-            }
-            let mut msg = template.clone();
-            msg.id = client.next_msg_id();
-
-            match client.tx().try_send(msg) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) => {
-                    warn!("client {id}'s channel is full, dropping {msg_type}");
-                    dropped += 1;
-                }
-                Err(TrySendError::Closed(_)) => unresponsive.push(id),
-            }
-        }
-    }
-
-    if dropped > 0 {
-        let mut metrics = state.metrics.lock_or_recover();
-        for _ in 0..dropped {
-            metrics.add_error_event();
-        }
-    }
-    for id in unresponsive {
-        disconnect_client(state, id);
-    }
-
     Ok(())
 }
 

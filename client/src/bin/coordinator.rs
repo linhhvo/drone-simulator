@@ -10,11 +10,12 @@ use std::{
 use clap::Parser;
 use client::connection::{DEFAULT_ADDR, DEFAULT_CERT_PATH, host_of, load_root_store, read_message};
 use common::{
+    COORD_USERNAME,
     message::{
         MsgType::{self},
         ProtocolMessage,
     },
-    payload::{COORD_USERNAME, SttPayload},
+    payload::SttPayload,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},

@@ -1,20 +1,18 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::atomic::Ordering::Relaxed};
 
 use common::{
+    COORD_USERNAME, SUPERVISOR_USERNAME,
     logic::{DroneStatus, MAX_COORDINATE, MIN_COORDINATE, Task},
     message::{MsgType, ProtocolMessage},
-    payload::{PosPayload, SttPayload, TskPayload, UsrReply},
+    payload::{PosPayload, TskPayload, UsrReply},
 };
 use rand::random_range;
-use tokio::sync::mpsc::{Sender, error::TrySendError};
-use tracing::{debug, warn};
+use tokio::sync::mpsc::Sender;
+use tracing::warn;
 
 use crate::{
-    helpers::{
-        broadcast_pos_groups, disconnect_client, get_coordinator_client_id,
-        get_coordinator_client_tx, update_drone_position,
-    },
-    protocol::{broadcast_msg, send_msg},
+    helpers::{route_position, route_status, update_drone_position},
+    protocol::send_msg,
     shared_state::{LockExt, SharedState},
     validators::validate_username,
 };
@@ -49,8 +47,7 @@ pub async fn handle_met(
     )
     .await;
 }
-/// Send an ERR response to the client if an username payload is missing or if the username is already taken
-/// Register user if username is valid and send a message to coordinator client to notify of a new idle drone
+
 pub async fn handle_usr(
     state: &SharedState,
     parsed_msg: ProtocolMessage,
@@ -58,35 +55,78 @@ pub async fn handle_usr(
     client_id: u64,
 ) -> Result<(), String> {
     let username = parsed_msg.payload.trim();
-    let registration = match validate_username(state, client_id, username) {
-        Ok(r) => r,
-        Err(e) => {
-            state.metrics.lock_or_recover().add_error_event();
-            return send_msg(MsgType::Err, tx, Some(parsed_msg.id), &e.to_string(), state).await;
-        }
-    };
-
+    // Make the identity visible only when its registration reply can be queued.
+    let slot = tx.reserve().await.map_err(|e| e.to_string())?;
+    let mut clients = state.clients.lock_or_recover();
+    if let Err(e) = validate_username(&clients, client_id, username) {
+        state.metrics.lock_or_recover().add_error_event();
+        slot.send(ProtocolMessage::new(
+            MsgType::Err,
+            parsed_msg.id,
+            e.to_string(),
+        )?);
+        return Ok(());
+    }
+    let drone_id = (!matches!(username, COORD_USERNAME | SUPERVISOR_USERNAME))
+        .then(|| state.next_drone_id.fetch_add(1, Relaxed));
+    let client = clients.get_mut(&client_id).ok_or("client not found")?;
     let payload = UsrReply {
-        username: username.to_string(),
-        drone_id: registration.0.unwrap_or(0),
-        udp_token: registration.1,
+        username: username.into(),
+        drone_id: drone_id.unwrap_or(0),
+        udp_token: client.udp_token,
+    };
+    let reply = ProtocolMessage::new(MsgType::Usr, parsed_msg.id, payload.to_string())?;
+    client.register_user(payload.username, drone_id);
+    slot.send(reply);
+    if let Some(id) = drone_id {
+        route_status(&mut clients, id, DroneStatus::Idle);
     }
-    .to_string();
-    send_msg(MsgType::Usr, tx, Some(parsed_msg.id), &payload, state).await?;
+    Ok(())
+}
 
-    // check coordinator exists and send drone status to it
-    if let Some(cc_tx) = get_coordinator_client_tx(state)
-        && let Some(d) = registration.0
-    {
-        let payload = SttPayload {
-            drone_id: d,
-            status: DroneStatus::Idle,
-        }
-        .to_string();
-        if let Err(e) = send_msg(MsgType::Stt, &cc_tx, None, &payload, state).await {
-            warn!("failed to send drone status to task coordinator: {e:?}");
-        }
+fn assign(state: &SharedState, client_id: u64, payload: &str) -> Result<(), String> {
+    let mut clients = state.clients.lock_or_recover();
+    if clients.get(&client_id).and_then(|c| c.username()) != Some(COORD_USERNAME) {
+        return Err("only the coordinator can assign tasks".into());
     }
+    let drone_id = payload
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| "invalid drone ID")?;
+    let (target, drone) = clients
+        .values_mut()
+        .find_map(|c| {
+            let d = c.drone.filter(|d| d.drone_id == drone_id)?;
+            Some((c, d))
+        })
+        .ok_or("no client found for this drone id")?;
+    let task = Task::new(
+        drone.x,
+        drone.y,
+        random_range(MIN_COORDINATE..MAX_COORDINATE),
+        random_range(MIN_COORDINATE..MAX_COORDINATE),
+    );
+    let msg = ProtocolMessage::new(
+        MsgType::Tsk,
+        stdrandom::random_u32(),
+        TskPayload { drone_id, task }.to_string(),
+    )?;
+    // Reserve delivery before changing state. Never await a writer under the fleet lock.
+    let slot = target
+        .tx()
+        .try_reserve_owned()
+        .map_err(|_| "drone unavailable")?;
+    let seq = target.assign_task(task)?;
+    slot.send(msg);
+    route_status(&mut clients, drone_id, DroneStatus::Started);
+    let initial = PosPayload {
+        drone_id,
+        x: drone.x,
+        y: drone.y,
+        vx: 0.0,
+        vy: 0.0,
+    };
+    route_position(state, &mut clients, initial, seq);
     Ok(())
 }
 
@@ -96,116 +136,10 @@ pub async fn handle_tsk(
     tx: &Sender<ProtocolMessage>,
     client_id: u64,
 ) -> Result<(), String> {
-    // verify that task assignment message comes from coordinator client
-    match get_coordinator_client_id(state) {
-        Some(id) if id != client_id => {
-            return send_msg(
-                MsgType::Err,
-                tx,
-                Some(parsed_msg.id),
-                "this client is not registered as a task coordinator",
-                state,
-            )
-            .await;
-        }
-        None => {
-            return send_msg(
-                MsgType::Err,
-                tx,
-                Some(parsed_msg.id),
-                "no coordinator client registered",
-                state,
-            )
-            .await;
-        }
-        Some(_) => {}
-    };
-
-    // get drone_id from message payload
-    let Ok(target_drone_id) = parsed_msg.payload.trim().parse::<u32>() else {
-        return send_msg(
-            MsgType::Err,
-            tx,
-            Some(parsed_msg.id),
-            "invalid drone ID",
-            state,
-        )
-        .await;
-    };
-
-    let fin_x = random_range(MIN_COORDINATE..MAX_COORDINATE);
-    let fin_y = random_range(MIN_COORDINATE..MAX_COORDINATE);
-
-    // Find the target drone's client, build a task starting at that drone's
-    // current position, and assign it, all under a single lock.
-    let assigned = {
-        let mut clients = state.clients.lock_or_recover();
-        let target_client = clients
-            .values_mut()
-            .find(|c| c.drone.is_some_and(|d| d.drone_id == target_drone_id));
-        match target_client {
-            None => Err("no client found for this drone id"),
-            Some(c) => {
-                let (x, y) = c.drone.map(|d| (d.x, d.y)).unwrap_or((1.0, 1.0));
-                let task = Task::new(x, y, fin_x, fin_y);
-                c.assign_task(task).map(|()| (c.tx(), task))
-            }
-        }
-    };
-
-    let (target_tx, new_task) = match assigned {
-        Ok(result) => result,
-        Err(e) => return send_msg(MsgType::Err, tx, Some(parsed_msg.id), e, state).await,
-    };
-
-    let new_payload = TskPayload {
-        drone_id: target_drone_id,
-        task: new_task,
-    };
-
-    if let Err(e) = send_msg(
-        MsgType::Tsk,
-        &target_tx,
-        None,
-        &new_payload.to_string(),
-        state,
-    )
-    .await
-    {
+    if let Err(e) = assign(state, client_id, &parsed_msg.payload) {
         return send_msg(MsgType::Err, tx, Some(parsed_msg.id), &e, state).await;
     }
-
-    broadcast_msg(
-        state,
-        MsgType::Stt,
-        SttPayload {
-            drone_id: target_drone_id,
-            status: DroneStatus::Started,
-        }
-        .to_string(),
-    )
-    .ok();
-    broadcast_msg(
-        state,
-        MsgType::Pos,
-        PosPayload {
-            drone_id: target_drone_id,
-            x: new_task.start_x,
-            y: new_task.start_y,
-            vx: 0.0,
-            vy: 0.0,
-        }
-        .to_string(),
-    )
-    .ok();
-
-    // if can't echo message back to coordinator client, disconnect from coordinator client
-    if let Err(e) = tx.send(parsed_msg).await {
-        warn!("failed to echo TSK message: {:?}", e);
-        return Err(e.to_string());
-    }
-
-    Ok(())
+    tx.send(parsed_msg).await.map_err(|e| e.to_string())
 }
 
 pub async fn handle_lst(
@@ -213,26 +147,17 @@ pub async fn handle_lst(
     parsed_msg: ProtocolMessage,
     tx: &Sender<ProtocolMessage>,
 ) -> Result<(), String> {
-    let mut drones: HashMap<u32, DroneStatus> = HashMap::new();
-    for client in state.clients.lock_or_recover().values() {
-        if let Some(d) = client.drone {
-            drones.insert(d.drone_id, d.status);
-        }
-    }
-
-    if let Ok(s) = serde_json::to_string(&drones) {
-        send_msg(MsgType::Lst, tx, Some(parsed_msg.id), &s, state).await?;
-    } else {
-        send_msg(
-            MsgType::Err,
-            tx,
-            Some(parsed_msg.id),
-            "failed to serialize drone list",
-            state,
-        )
-        .await?;
-    }
-
+    // Queue the snapshot while holding the same lock used to publish status changes.
+    let slot = tx.reserve().await.map_err(|e| e.to_string())?;
+    let clients = state.clients.lock_or_recover();
+    let drones: HashMap<_, _> = clients
+        .values()
+        .filter_map(|c| c.drone.map(|d| (d.drone_id, d.status)))
+        .collect();
+    let payload = serde_json::to_string(&drones).map_err(|e| e.to_string())?;
+    let reply = ProtocolMessage::new(MsgType::Lst, parsed_msg.id, payload)
+        .or_else(|e| ProtocolMessage::new(MsgType::Err, parsed_msg.id, e))?;
+    slot.send(reply);
     Ok(())
 }
 
@@ -242,76 +167,11 @@ pub async fn handle_pos(
     tx: Option<&Sender<ProtocolMessage>>,
     client_id: u64,
 ) -> Result<(), String> {
-    let (pos_payload, status) = match update_drone_position(state, client_id, &parsed_msg.payload) {
-        Ok((p, s)) => (p, s),
-        Err(e) if e == "no task assigned" => {
-            debug!("no task assigned for this client");
-            return Ok(());
-        }
-        Err(e) => {
-            if let Some(t) = tx {
-                return send_msg(MsgType::Err, t, Some(parsed_msg.id), &e, state).await;
-            } else {
-                return Err(e);
-            }
-        }
-    };
-
-    // broadcast updated position via either UDP or TCP
-    let (udp_seq, udp_clients, tcp_clients) = broadcast_pos_groups(state, client_id);
-
-    let payload =
-        ProtocolMessage::new(MsgType::Pos, udp_seq, pos_payload.to_string()).map_err(|e| {
-            warn!("failed to build POS broadcast: {e}");
-            "failed to build message"
-        })?;
-
-    // UDP
-    if let Some(udp_socket) = state.udp_socket.get() {
-        let bytes = payload.to_bytes();
-        for addr in udp_clients {
-            if let Err(e) = udp_socket.try_send_to(&bytes, addr) {
-                debug!("udp broadcast to {addr} failed: {e}");
-            }
-        }
+    match (
+        update_drone_position(state, client_id, &parsed_msg.payload),
+        tx,
+    ) {
+        (Err(e), Some(tx)) => send_msg(MsgType::Err, tx, Some(parsed_msg.id), &e, state).await,
+        (result, _) => result,
     }
-
-    // TCP fallback
-    let mut dropped = 0;
-    let mut unresponsive: Vec<u64> = Vec::new();
-
-    for (id, c_tx) in tcp_clients {
-        match c_tx.try_send(payload.clone()) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                warn!("client {id}'s channel is full, dropping POS");
-                dropped += 1;
-            }
-            Err(TrySendError::Closed(_)) => unresponsive.push(id),
-        }
-    }
-
-    if dropped > 0 {
-        let mut metrics = state.metrics.lock_or_recover();
-        for _ in 0..dropped {
-            metrics.add_error_event();
-        }
-    }
-    for id in unresponsive {
-        disconnect_client(state, id);
-    }
-
-    if status == DroneStatus::Completed {
-        broadcast_msg(
-            state,
-            MsgType::Stt,
-            SttPayload {
-                drone_id: pos_payload.drone_id,
-                status: DroneStatus::Completed,
-            }
-            .to_string(),
-        )
-        .ok();
-    }
-    Ok(())
 }

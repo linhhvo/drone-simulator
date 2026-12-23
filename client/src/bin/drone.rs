@@ -5,7 +5,7 @@ use client::{
     flight,
     network::{Args, SessionError, run_network},
 };
-use common::payload::COORD_USERNAME;
+use common::{COORD_USERNAME, SUPERVISOR_USERNAME};
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
@@ -51,8 +51,8 @@ async fn main() -> ExitCode {
         error!("A username must be a single nonempty word");
         return ExitCode::FAILURE;
     }
-    if username == COORD_USERNAME {
-        error!("'{COORD_USERNAME}' is reserved for the coordinator");
+    if matches!(username, COORD_USERNAME | SUPERVISOR_USERNAME) {
+        error!("'{username}' is a reserved username");
         return ExitCode::FAILURE;
     }
 

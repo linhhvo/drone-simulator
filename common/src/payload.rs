@@ -5,8 +5,6 @@ use std::{
 
 use crate::logic::{DroneStatus, Task};
 
-pub const COORD_USERNAME: &str = "coordinator";
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum PayloadError {
     /// A field was absent

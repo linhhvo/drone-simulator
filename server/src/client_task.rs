@@ -3,7 +3,6 @@ use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use common::{
     logic::DroneStatus,
     message::{HEADER_LENGTH, MAX_MSG_LENGTH, MsgType, ProtocolMessage, parse_message},
-    payload::SttPayload,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
@@ -16,8 +15,9 @@ use tracing::{debug, info, warn};
 
 use crate::{
     client::Client,
+    helpers::route_status,
     message_handlers::{handle_lst, handle_met, handle_pos, handle_tsk, handle_tst, handle_usr},
-    protocol::{broadcast_msg, read_part, send_msg},
+    protocol::{read_part, send_msg},
     shared_state::{LockExt, SharedState},
 };
 
@@ -35,6 +35,7 @@ where
     let (tx, mut rx) = mpsc::channel::<ProtocolMessage>(CLIENT_QUEUE_CAPACITY);
     let client = Client::new(tx.clone(), address);
     let cancel = client.cancel_token.clone();
+    let positions = client.position_ready.clone();
     state.clients.lock_or_recover().insert(client_id, client);
 
     let (mut read_half, mut write_half) = tokio::io::split(socket);
@@ -45,8 +46,15 @@ where
     task::spawn(async move {
         loop {
             let msg = tokio::select! {
+                biased;
                 _ = writer_cancel.cancelled() => break,
                 msg = rx.recv() => msg,
+                _ = positions.notified() => {
+                    let mut clients = state_for_writer.clients.lock_or_recover();
+                    let Some(client) = clients.get_mut(&client_id) else { break };
+                    let Some(msg) = client.take_position() else { continue };
+                    Some(msg)
+                }
             };
             let Some(msg) = msg else { break };
             match timeout(
@@ -182,19 +190,9 @@ where
         }
     } // end of read loop
 
-    // Drop client connection
-    let removed_client = state.clients.lock_or_recover().remove(&client_id);
-
-    // Notify registered clients when a drone disconnects.
-    if let Some(c) = removed_client
-        && let Some(d) = c.drone
-    {
-        let payload = SttPayload {
-            drone_id: d.drone_id,
-            status: DroneStatus::Disconnected,
-        }
-        .to_string();
-        broadcast_msg(&state, MsgType::Stt, payload).ok();
+    let mut clients = state.clients.lock_or_recover();
+    if let Some(drone) = clients.remove(&client_id).and_then(|c| c.drone) {
+        route_status(&mut clients, drone.drone_id, DroneStatus::Disconnected);
     }
     info!("Removed client {} from state", address);
     Ok(())

@@ -1,17 +1,21 @@
 use crate::drone::Drone;
 use common::{logic::Task, message::ProtocolMessage};
 use std::{
+    collections::VecDeque,
     net::SocketAddr,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use stdrandom::random_u64;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 #[derive(Debug)]
 pub struct Client {
     tx: mpsc::Sender<ProtocolMessage>,
+    positions: VecDeque<(u32, ProtocolMessage)>,
+    pub position_ready: Arc<Notify>,
     pub address: SocketAddr,
     pub cancel_token: CancellationToken,
     username: Option<String>,
@@ -27,6 +31,8 @@ impl Client {
     pub fn new(tx: mpsc::Sender<ProtocolMessage>, address: SocketAddr) -> Client {
         Client {
             tx,
+            positions: VecDeque::new(),
+            position_ready: Arc::new(Notify::new()),
             address,
             cancel_token: CancellationToken::new(),
             username: None,
@@ -43,8 +49,30 @@ impl Client {
         self.tx.clone()
     }
 
-    pub fn username(&self) -> Option<String> {
-        self.username.clone()
+    pub fn username(&self) -> Option<&str> {
+        self.username.as_deref()
+    }
+
+    // Replace in place so a fast publisher cannot push another drone to the back.
+    pub fn queue_position(&mut self, id: u32, msg: ProtocolMessage) {
+        if let Some((_, pending)) = self.positions.iter_mut().find(|(key, _)| *key == id) {
+            *pending = msg;
+        } else {
+            self.positions.push_back((id, msg));
+            self.position_ready.notify_one();
+        }
+    }
+
+    pub fn clear_position(&mut self, id: u32) {
+        self.positions.retain(|(key, _)| *key != id);
+    }
+
+    pub fn take_position(&mut self) -> Option<ProtocolMessage> {
+        let (_, msg) = self.positions.pop_front()?;
+        if !self.positions.is_empty() {
+            self.position_ready.notify_one();
+        }
+        Some(msg)
     }
 
     /// Shut down this client's tasks
@@ -62,7 +90,7 @@ impl Client {
         debug!(
             address = format!("{:?}", self.address),
             username = format!("{:?}", self.username),
-            drone = format!("{:?}", self.drone),
+            drone = ?self.drone,
             "client info"
         );
     }
@@ -77,7 +105,7 @@ impl Client {
         self.username.is_some()
     }
 
-    pub fn assign_task(&mut self, task: Task) -> Result<(), &'static str> {
+    pub fn assign_task(&mut self, task: Task) -> Result<u32, &'static str> {
         let drone = self
             .drone
             .as_mut()
@@ -91,10 +119,10 @@ impl Client {
         debug!(
             address = format!("{:?}", self.address),
             username = format!("{:?}", self.username),
-            drone = format!("{:?}", self.drone),
+            drone = ?drone,
             "client info"
         );
-        Ok(())
+        Ok(drone.udp_seq)
     }
 
     pub fn accept_udp_seq(&mut self, seq: u32) -> bool {

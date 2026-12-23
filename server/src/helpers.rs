@@ -1,23 +1,61 @@
-use std::{net::SocketAddr, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 use common::{
+    COORD_USERNAME, SUPERVISOR_USERNAME,
     logic::DroneStatus,
-    message::ProtocolMessage,
-    payload::{COORD_USERNAME, PosPayload},
+    message::{MsgType, ProtocolMessage},
+    payload::{PosPayload, SttPayload},
 };
-use tokio::sync::mpsc::Sender;
-use tracing::warn;
 
 use crate::{
+    client::Client,
     shared_state::{LockExt, SharedState},
     validators::{validate_move_position, validate_velocity},
 };
 
-/// Drop client connection when server cannot send message via the client's channel
-pub fn disconnect_client(state: &SharedState, client_id: u64) {
-    if let Some(client) = state.clients.lock_or_recover().get(&client_id) {
-        warn!("force disconnecting client {}", client.address);
-        client.disconnect();
+type Clients = HashMap<u64, Client>;
+
+/// Called under the same lock as the transition so a disconnect cannot be
+/// overtaken by a late update for a removed drone.
+pub fn route_status(clients: &mut Clients, drone_id: u32, status: DroneStatus) {
+    let payload = SttPayload { drone_id, status }.to_string();
+    for client in clients.values_mut() {
+        let monitor = client.username() == Some(SUPERVISOR_USERNAME);
+        if monitor && status == DroneStatus::Disconnected {
+            client.clear_position(drone_id);
+        }
+        let assigned = matches!(status, DroneStatus::Started | DroneStatus::Completed)
+            && client.drone.is_some_and(|d| d.drone_id == drone_id);
+        if monitor || assigned || client.username() == Some(COORD_USERNAME) {
+            let msg = ProtocolMessage::new(MsgType::Stt, client.next_msg_id(), &payload)
+                .expect("a drone ID and status fit in one frame");
+            if client.tx().try_send(msg).is_err() {
+                // A missing lifecycle event would leave a stale view of the fleet.
+                client.disconnect();
+            }
+        }
+    }
+}
+
+pub fn route_position(state: &SharedState, clients: &mut Clients, pos: PosPayload, seq: u32) {
+    let Some(monitor) = clients
+        .values_mut()
+        .find(|c| c.username() == Some(SUPERVISOR_USERNAME))
+    else {
+        return;
+    };
+    let msg = ProtocolMessage::new(MsgType::Pos, seq, pos.to_string())
+        .expect("a validated position fits in one frame");
+    if let Some(addr) = monitor.live_udp_addr(Duration::from_secs(30))
+        && let Some(socket) = state.udp_socket.get()
+    {
+        monitor.clear_position(pos.drone_id);
+        // Best effort only. Waiting or retrying would delay fresher samples.
+        if let Err(e) = socket.try_send_to(&msg.to_bytes(), addr) {
+            tracing::debug!("dropped supervisor datagram: {e}");
+        }
+    } else {
+        monitor.queue_position(pos.drone_id, msg);
     }
 }
 
@@ -25,71 +63,30 @@ pub fn update_drone_position(
     state: &SharedState,
     client_id: u64,
     payload: &str,
-) -> Result<(PosPayload, DroneStatus), String> {
+) -> Result<(), String> {
     let pos = payload.parse::<PosPayload>().map_err(|e| e.to_string())?;
-
     validate_move_position(pos.x, pos.y)?;
     validate_velocity(pos.vx, pos.vy)?;
 
-    // verify that the client is updating position for its own drone
     let mut clients = state.clients.lock_or_recover();
-    let client = clients.get_mut(&client_id).ok_or("client not found")?;
-    let d = client
+    let drone = clients
+        .get_mut(&client_id)
+        .ok_or("client not found")?
         .drone
         .as_mut()
         .ok_or("no drone assigned to this client")?;
-
-    if d.drone_id != pos.drone_id {
-        return Err("invalid drone".to_string());
+    if drone.drone_id != pos.drone_id {
+        return Err("invalid drone".into());
     }
-    // update drone's position and update status if the assigned task is completed
-    d.update_position(&pos)?;
-
-    Ok((pos, d.status))
-}
-
-type TcpRecipient = (u64, Sender<ProtocolMessage>);
-
-pub fn broadcast_pos_groups(
-    state: &SharedState,
-    sender_id: u64,
-) -> (u32, Vec<SocketAddr>, Vec<TcpRecipient>) {
-    let clients = state.clients.lock_or_recover();
-    let udp_seq = clients
-        .get(&sender_id)
-        .and_then(|c| c.drone)
-        .map_or(0, |d| d.udp_seq);
-
-    let mut udp_clients = Vec::new();
-    let mut tcp_clients = Vec::new();
-
-    for (&id, client) in clients.iter() {
-        if id == sender_id || !client.is_registered() {
-            continue;
-        }
-        match client.live_udp_addr(Duration::from_secs(30)) {
-            Some(a) => udp_clients.push(a),
-            None => tcp_clients.push((id, client.tx())),
-        }
+    if drone.current_task.is_none() {
+        // A final report may already be in flight when completion is confirmed.
+        return Ok(());
     }
-
-    (udp_seq, udp_clients, tcp_clients)
-}
-
-pub fn get_coordinator_client_id(state: &SharedState) -> Option<u64> {
-    let clients = state.clients.lock_or_recover();
-
-    clients
-        .iter()
-        .find(|c| c.1.username().is_some_and(|n| n == COORD_USERNAME))
-        .map(|c| *c.0)
-}
-
-pub fn get_coordinator_client_tx(state: &SharedState) -> Option<Sender<ProtocolMessage>> {
-    let clients = state.clients.lock_or_recover();
-
-    clients
-        .iter()
-        .find(|c| c.1.username().is_some_and(|n| n == COORD_USERNAME))
-        .map(|c| c.1.tx())
+    drone.update_position(&pos)?;
+    let seq = drone.udp_seq;
+    if drone.status == DroneStatus::Completed {
+        route_status(&mut clients, pos.drone_id, DroneStatus::Completed);
+    }
+    route_position(state, &mut clients, pos, seq);
+    Ok(())
 }

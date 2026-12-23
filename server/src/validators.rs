@@ -1,11 +1,8 @@
-use std::{fmt, sync::atomic::Ordering::Relaxed};
+use std::{collections::HashMap, fmt};
 
-use common::{
-    logic::{MAX_COORDINATE, MAX_DRONE_SPEED, MIN_COORDINATE},
-    payload::COORD_USERNAME,
-};
+use common::logic::{MAX_COORDINATE, MAX_DRONE_SPEED, MIN_COORDINATE};
 
-use crate::shared_state::{LockExt, SharedState};
+use crate::client::Client;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RegisterError {
@@ -30,21 +27,17 @@ impl fmt::Display for RegisterError {
 
 impl std::error::Error for RegisterError {}
 
-/// Check if username in request USR message is available and register if username is available
-/// Returns the ID of the client's newly assigned drone
 pub fn validate_username(
-    state: &SharedState,
+    clients: &HashMap<u64, Client>,
     client_id: u64,
     payload: &str,
-) -> core::result::Result<(Option<u32>, u64), RegisterError> {
+) -> Result<(), RegisterError> {
     if payload.is_empty() {
         return Err(RegisterError::EmptyUsername);
     }
     if payload.contains(char::is_whitespace) {
         return Err(RegisterError::ContainsWhitespace);
     }
-
-    let mut clients = state.clients.lock_or_recover();
 
     // Own state first, so re-sending USR reports "already registered".
     match clients.get(&client_id) {
@@ -53,22 +46,11 @@ pub fn validate_username(
         Some(_) => {}
     }
 
-    if clients
-        .values()
-        .any(|c| c.username() == Some(payload.to_string()))
-    {
+    if clients.values().any(|c| c.username() == Some(payload)) {
         return Err(RegisterError::UsernameTaken);
     }
 
-    let drone_id = (payload != COORD_USERNAME).then(|| state.next_drone_id.fetch_add(1, Relaxed));
-
-    let client = clients
-        .get_mut(&client_id)
-        .ok_or(RegisterError::ClientNotFound)?;
-    let udp_token = client.udp_token;
-    client.register_user(payload.to_string(), drone_id);
-
-    Ok((drone_id, udp_token))
+    Ok(())
 }
 
 pub fn validate_move_position(x_pos: f32, y_pos: f32) -> Result<(), &'static str> {

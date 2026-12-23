@@ -30,6 +30,7 @@ impl Drone {
     }
 
     pub fn assign_task(&mut self, task: Task) {
+        self.udp_seq = self.udp_seq.wrapping_add(1);
         self.current_task = Some(task);
         self.x = task.start_x;
         self.y = task.start_y;
