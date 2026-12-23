@@ -3,7 +3,7 @@ use std::time::Duration;
 use common::{
     logic::{DroneStatus, Task},
     message::{MsgType, ProtocolMessage},
-    payload::{PosPayload, SttPayload, TskPayload, UsrReply},
+    payload::{PosPayload, SttPayload, TskPayload},
 };
 use tokio::{
     sync::mpsc::{Receiver, UnboundedSender},
@@ -11,7 +11,7 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use crate::network::{Command, NetworkEvent, SessionError};
+use crate::network::{Command, NetworkEvent, SessionError, registration_reply};
 
 const DRONE_SPEED: f32 = 10.0;
 const TELEMETRY_INTERVAL: Duration = Duration::from_millis(50);
@@ -70,32 +70,10 @@ pub async fn register(
     commands
         .send((MsgType::Usr, username.to_owned()))
         .map_err(|e| SessionError::Retryable(e.to_string()))?;
-    loop {
-        let msg = next_message(events).await?;
-        match msg.message_type {
-            MsgType::Usr => {
-                let reply = msg
-                    .payload
-                    .parse::<UsrReply>()
-                    .map_err(|_| SessionError::Fatal("Invalid registration reply".into()))?;
-                if reply.username != username.trim() || reply.drone_id == 0 {
-                    return Err(SessionError::Fatal(
-                        "Unexpected registration identity".into(),
-                    ));
-                }
-                let drone_id = reply.drone_id;
-                info!(%username, drone_id, "Registered, waiting for task");
-                return Ok(drone_id);
-            }
-            MsgType::Err => {
-                return Err(SessionError::Fatal(format!(
-                    "Registration failed: {}",
-                    msg.payload
-                )));
-            }
-            _ => continue,
-        }
-    }
+    let msg = next_message(events).await?;
+    let drone_id = registration_reply(&msg)?.drone_id;
+    info!(%username, drone_id, "Registered, waiting for task");
+    Ok(drone_id)
 }
 
 pub async fn run(

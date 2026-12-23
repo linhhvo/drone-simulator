@@ -7,7 +7,7 @@ use std::{
 use common::{
     COORD_USERNAME, SUPERVISOR_USERNAME,
     logic::DroneStatus,
-    message::{MsgType, ProtocolMessage},
+    message::{MsgType, ProtocolMessage, is_newer},
     payload::{PosPayload, SttPayload},
 };
 
@@ -89,7 +89,7 @@ pub(crate) fn update_drone_position(
                 .find(|c| c.udp_address == Some(addr))
                 .ok_or("unregistered UDP peer")?;
             if let Some(last) = client.last_udp_seq
-                && (msg.id.wrapping_sub(last) as i32) <= 0
+                && !is_newer(msg.id, last)
             {
                 return Ok(());
             }
@@ -103,16 +103,14 @@ pub(crate) fn update_drone_position(
     if drone.drone_id != pos.drone_id {
         return Err("invalid drone".into());
     }
-    if drone.current_task.is_none() {
+    let Some(seq) = drone.update_position(&pos) else {
         // A final report may already be in flight when completion is confirmed.
         return Ok(());
-    }
-    drone.update_position(&pos)?;
+    };
     if matches!(source, PositionSource::Udp(_)) {
         client.last_udp_seq = Some(msg.id);
         client.udp_last_seen = Some(Instant::now());
     }
-    let seq = drone.udp_seq;
     if drone.status == DroneStatus::Completed {
         route_status(&mut clients, pos.drone_id, DroneStatus::Completed);
     }

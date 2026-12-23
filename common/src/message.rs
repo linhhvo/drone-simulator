@@ -115,6 +115,11 @@ pub const MAX_MSG_LENGTH: usize = 4096;
 pub const UDP_RECV_BUFFER_SIZE: usize = MAX_MSG_LENGTH + 1;
 pub const HEADER_LENGTH: usize = 12;
 
+/// Sequence numbers wrap at u32::MAX. Only the next half of the range is newer.
+pub fn is_newer(seq: u32, previous: u32) -> bool {
+    (seq.wrapping_sub(previous) as i32) > 0
+}
+
 /// Parse one complete frame. The caller has already checked the length field.
 pub fn parse_message(frame: &[u8]) -> Result<ProtocolMessage, MsgReadError> {
     if frame.len() < HEADER_LENGTH {

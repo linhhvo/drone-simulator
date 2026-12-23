@@ -1,6 +1,6 @@
 use std::{collections::HashMap, io, net::SocketAddr, time::Duration};
 
-use common::message::{MsgType, ProtocolMessage, UDP_RECV_BUFFER_SIZE, parse_datagram};
+use common::message::{MsgType, ProtocolMessage, UDP_RECV_BUFFER_SIZE, is_newer, parse_datagram};
 use tokio::net::UdpSocket;
 
 pub const REGISTER_RETRY_INTERVAL: Duration = Duration::from_secs(2);
@@ -39,15 +39,13 @@ impl UdpChannel {
     }
 }
 
-/// Check if the received datagram is newer than the last datagram accepted
-/// Drop out of order datagrams
-/// last: drone_id -> last_seq_number
-pub fn is_newer(last: &mut HashMap<u32, u32>, drone_id: u32, seq: u32) -> bool {
-    match last.get(&drone_id) {
-        Some(&l) if (seq.wrapping_sub(l) as i32) <= 0 => false,
-        _ => {
-            last.insert(drone_id, seq);
-            true
-        }
+/// Record the first or newest position sequence for this drone.
+pub fn accept_sequence(last: &mut HashMap<u32, u32>, drone_id: u32, seq: u32) -> bool {
+    if let Some(&previous) = last.get(&drone_id)
+        && !is_newer(seq, previous)
+    {
+        return false;
     }
+    last.insert(drone_id, seq);
+    true
 }

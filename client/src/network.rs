@@ -20,7 +20,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     connection::{DEFAULT_ADDR, DEFAULT_CERT_PATH, host_of, load_root_store, read_message},
-    udp::{REGISTER_RETRY_INTERVAL, UdpChannel, is_newer},
+    udp::{REGISTER_RETRY_INTERVAL, UdpChannel, accept_sequence},
 };
 
 const UDP_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
@@ -88,6 +88,15 @@ pub async fn connect_tls(
         .map_err(|_| SessionError::Retryable(format!("connection to {} timed out", args.addr)))??)
 }
 
+pub(crate) fn registration_reply(msg: &ProtocolMessage) -> Result<UsrReply, SessionError> {
+    if msg.message_type != MsgType::Usr {
+        return Err(SessionError::Fatal("Expected registration reply".into()));
+    }
+    msg.payload
+        .parse()
+        .map_err(|_| SessionError::Fatal("Invalid registration reply".into()))
+}
+
 /// Finish registration before accepting commands or using the UDP credentials.
 pub async fn register(
     tls: &mut tokio_rustls::client::TlsStream<TcpStream>,
@@ -115,13 +124,7 @@ pub async fn register(
             msg.payload
         )));
     }
-    if msg.message_type != MsgType::Usr {
-        return Err(SessionError::Fatal("Expected registration reply".into()));
-    }
-    let reply: UsrReply = msg
-        .payload
-        .parse()
-        .map_err(|_| SessionError::Fatal("Invalid registration reply".into()))?;
+    let reply = registration_reply(&msg)?;
     let role = matches!(username, COORD_USERNAME | SUPERVISOR_USERNAME);
     if reply.username != username || (reply.drone_id == 0) != role {
         return Err(SessionError::Fatal(
@@ -227,7 +230,7 @@ async fn connect_and_transmit(
                     MsgType::Pos => {
                         // The supervisor orders both transports together and forgets departing IDs.
                         if args.username == SUPERVISOR_USERNAME ||
-                            m.payload.parse::<PosPayload>().is_ok_and(|p| is_newer(&mut last_pos_seq, p.drone_id, m.id))
+                            m.payload.parse::<PosPayload>().is_ok_and(|p| accept_sequence(&mut last_pos_seq, p.drone_id, m.id))
                         {
                             event_tx.try_send(NetworkEvent::Message(m)).ok();
                         }

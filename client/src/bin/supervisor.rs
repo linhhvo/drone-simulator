@@ -10,7 +10,7 @@ use clap::Parser;
 use client::{
     connection::{DEFAULT_ADDR, DEFAULT_CERT_PATH},
     network::{Args, NetworkEvent, run_network},
-    udp::is_newer,
+    udp::accept_sequence,
 };
 use common::{
     SUPERVISOR_USERNAME,
@@ -145,7 +145,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     MsgType::Pos => {
                         if let Ok(pos) = msg.payload.parse::<PosPayload>()
                             && let Some(drone) = fleet.get_mut(&pos.drone_id)
-                            && is_newer(&mut last_position, pos.drone_id, msg.id)
+                            && accept_sequence(&mut last_position, pos.drone_id, msg.id)
                         {
                             drone.position = Some((pos.x, pos.y, Instant::now()));
                         }
