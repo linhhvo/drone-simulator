@@ -11,7 +11,7 @@ use tokio::sync::mpsc::Sender;
 use tracing::warn;
 
 use crate::{
-    helpers::{route_position, route_status, update_drone_position},
+    helpers::{PositionSource, route_position, route_status, update_drone_position},
     protocol::send_msg,
     shared_state::{LockExt, SharedState},
     validators::validate_username,
@@ -164,14 +164,11 @@ pub async fn handle_lst(
 pub async fn handle_pos(
     state: &SharedState,
     parsed_msg: ProtocolMessage,
-    tx: Option<&Sender<ProtocolMessage>>,
+    tx: &Sender<ProtocolMessage>,
     client_id: u64,
 ) -> Result<(), String> {
-    match (
-        update_drone_position(state, client_id, &parsed_msg.payload),
-        tx,
-    ) {
-        (Err(e), Some(tx)) => send_msg(MsgType::Err, tx, Some(parsed_msg.id), &e, state).await,
-        (result, _) => result,
+    if let Err(e) = update_drone_position(state, PositionSource::Tcp(client_id), &parsed_msg) {
+        return send_msg(MsgType::Err, tx, Some(parsed_msg.id), &e, state).await;
     }
+    Ok(())
 }

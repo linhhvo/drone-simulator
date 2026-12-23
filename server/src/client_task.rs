@@ -178,7 +178,7 @@ where
             MsgType::Usr => handle_usr(&state, parsed_msg, &tx, client_id).await,
             MsgType::Tsk => handle_tsk(&state, parsed_msg, &tx, client_id).await,
             MsgType::Lst => handle_lst(&state, parsed_msg, &tx).await,
-            MsgType::Pos => handle_pos(&state, parsed_msg, Some(&tx), client_id).await,
+            MsgType::Pos => handle_pos(&state, parsed_msg, &tx, client_id).await,
             _ => {
                 warn!("invalid message type");
                 Err(String::from("invalid message type"))

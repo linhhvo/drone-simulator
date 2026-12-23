@@ -111,6 +111,8 @@ impl ProtocolMessage {
 }
 
 pub const MAX_MSG_LENGTH: usize = 4096;
+// Keep one extra byte so a truncated oversized datagram still fails the length check.
+pub const UDP_RECV_BUFFER_SIZE: usize = MAX_MSG_LENGTH + 1;
 pub const HEADER_LENGTH: usize = 12;
 
 /// Parse one complete frame. The caller has already checked the length field.

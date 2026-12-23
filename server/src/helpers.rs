@@ -1,4 +1,8 @@
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 
 use common::{
     COORD_USERNAME, SUPERVISOR_USERNAME,
@@ -59,19 +63,40 @@ pub fn route_position(state: &SharedState, clients: &mut Clients, pos: PosPayloa
     }
 }
 
-pub fn update_drone_position(
+pub(crate) enum PositionSource {
+    Tcp(u64),
+    Udp(SocketAddr),
+}
+
+pub(crate) fn update_drone_position(
     state: &SharedState,
-    client_id: u64,
-    payload: &str,
+    source: PositionSource,
+    msg: &ProtocolMessage,
 ) -> Result<(), String> {
-    let pos = payload.parse::<PosPayload>().map_err(|e| e.to_string())?;
+    let pos = msg
+        .payload
+        .parse::<PosPayload>()
+        .map_err(|e| e.to_string())?;
     validate_move_position(pos.x, pos.y)?;
     validate_velocity(pos.vx, pos.vy)?;
 
     let mut clients = state.clients.lock_or_recover();
-    let drone = clients
-        .get_mut(&client_id)
-        .ok_or("client not found")?
+    let client = match source {
+        PositionSource::Tcp(id) => clients.get_mut(&id).ok_or("client not found")?,
+        PositionSource::Udp(addr) => {
+            let client = clients
+                .values_mut()
+                .find(|c| c.udp_address == Some(addr))
+                .ok_or("unregistered UDP peer")?;
+            if let Some(last) = client.last_udp_seq
+                && (msg.id.wrapping_sub(last) as i32) <= 0
+            {
+                return Ok(());
+            }
+            client
+        }
+    };
+    let drone = client
         .drone
         .as_mut()
         .ok_or("no drone assigned to this client")?;
@@ -83,6 +108,10 @@ pub fn update_drone_position(
         return Ok(());
     }
     drone.update_position(&pos)?;
+    if matches!(source, PositionSource::Udp(_)) {
+        client.last_udp_seq = Some(msg.id);
+        client.udp_last_seen = Some(Instant::now());
+    }
     let seq = drone.udp_seq;
     if drone.status == DroneStatus::Completed {
         route_status(&mut clients, pos.drone_id, DroneStatus::Completed);

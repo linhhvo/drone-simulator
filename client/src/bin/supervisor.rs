@@ -16,7 +16,7 @@ use common::{
     SUPERVISOR_USERNAME,
     logic::DroneStatus,
     message::MsgType,
-    payload::{PosPayload, SttPayload, UsrReply},
+    payload::{PosPayload, SttPayload},
 };
 use tokio::{sync::mpsc, time::timeout};
 
@@ -62,8 +62,13 @@ fn show(id: u32, drone: &Drone) {
 
 fn query(fleet: &Fleet, line: &str) {
     let mut parts = line.split_whitespace();
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some("fleet"), None, None) => {
+    let Some(command) = parts.next() else { return };
+    match (
+        command.to_ascii_lowercase().as_str(),
+        parts.next(),
+        parts.next(),
+    ) {
+        ("fleet", None, None) => {
             if fleet.is_empty() {
                 println!("No drones connected");
             }
@@ -71,7 +76,7 @@ fn query(fleet: &Fleet, line: &str) {
                 show(id, drone);
             }
         }
-        (Some("show"), Some(value), None) => match value.parse::<u32>() {
+        ("show", Some(value), None) => match value.parse::<u32>() {
             Ok(id) if fleet.contains_key(&id) => show(id, &fleet[&id]),
             Ok(_) => eprintln!("Unknown drone {value}"),
             Err(_) => eprintln!("Invalid drone ID"),
@@ -122,10 +127,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 };
                 match msg.message_type {
                     MsgType::Usr => {
-                        let reg: UsrReply = msg.payload.parse()?;
-                        if reg.username != SUPERVISOR_USERNAME || reg.drone_id != 0 {
-                            return Err("Invalid supervisor registration".into());
-                        }
                         commands.send((MsgType::Lst, String::new()))?;
                     }
                     MsgType::Lst => {

@@ -1,6 +1,6 @@
 use std::{collections::HashMap, io, net::SocketAddr, time::Duration};
 
-use common::message::{MAX_MSG_LENGTH, MsgType, ProtocolMessage, parse_datagram};
+use common::message::{MsgType, ProtocolMessage, UDP_RECV_BUFFER_SIZE, parse_datagram};
 use tokio::net::UdpSocket;
 
 pub const REGISTER_RETRY_INTERVAL: Duration = Duration::from_secs(2);
@@ -33,7 +33,7 @@ impl UdpChannel {
     }
 
     pub async fn recv(&self) -> io::Result<Option<ProtocolMessage>> {
-        let mut buf = [0u8; MAX_MSG_LENGTH];
+        let mut buf = [0u8; UDP_RECV_BUFFER_SIZE];
         let n = self.socket.recv(&mut buf).await?;
         Ok(parse_datagram(&buf[..n]).ok())
     }

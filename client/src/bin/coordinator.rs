@@ -3,30 +3,24 @@ use std::{
     io::{self, IsTerminal},
     path::PathBuf,
     process::ExitCode,
-    sync::Arc,
     time::Duration,
 };
 
 use clap::Parser;
-use client::connection::{DEFAULT_ADDR, DEFAULT_CERT_PATH, host_of, load_root_store, read_message};
+use client::{
+    connection::{DEFAULT_ADDR, DEFAULT_CERT_PATH, read_message},
+    network::{Args, connect_tls, register},
+};
 use common::{
     COORD_USERNAME,
-    message::{
-        MsgType::{self},
-        ProtocolMessage,
-    },
+    message::{MsgType, ProtocolMessage},
     payload::SttPayload,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
-    net::TcpStream,
     time::timeout,
 };
-use tokio_rustls::{
-    TlsConnector,
-    rustls::{ClientConfig, crypto::ring, pki_types::ServerName},
-};
-use tracing::{debug, info, warn};
+use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 enum Command<'a> {
@@ -37,7 +31,7 @@ enum Command<'a> {
 
 #[derive(Parser)]
 #[command(version)]
-struct Args {
+struct Cli {
     #[arg(value_name = "HOST:PORT", default_value = DEFAULT_ADDR)]
     addr: String,
     #[arg(short, long, value_name = "PATH", default_value = DEFAULT_CERT_PATH)]
@@ -82,7 +76,6 @@ fn parse_command(line: &str) -> Result<Command<'_>, String> {
 async fn read_loop<R: AsyncRead + Unpin>(mut reader: R) -> io::Result<()> {
     while let Some(msg) = read_message(&mut reader).await? {
         match msg.message_type {
-            MsgType::Usr => info!("[USR  id={}] registered as '{COORD_USERNAME}'", msg.id),
             MsgType::Stt => match msg.payload.parse::<SttPayload>() {
                 Ok(p) => info!("[STT] drone #{} is now {}", p.drone_id, p.status),
                 Err(e) => warn!("invalid STT payload '{}': {e}", msg.payload),
@@ -110,37 +103,22 @@ async fn send_msg<W: AsyncWrite + Unpin>(
         .map_err(|e| format!("Error writing message to server: {e}"))
 }
 
-async fn run(args: Args) -> Result<(), Box<dyn Error>> {
-    // Trust only the given root CA, and verify the server's certificate against it.
-    let roots = load_root_store(&args.cert)?;
-    let tls_config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let connector = TlsConnector::from(Arc::new(tls_config));
-
-    let host = host_of(&args.addr)?;
-    let server_name = ServerName::try_from(host.to_string())
-        .map_err(|e| format!("invalid server name '{host}': {e}"))?;
-
-    let tcp = TcpStream::connect(&args.addr)
+async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
+    let args = Args {
+        username: COORD_USERNAME.into(),
+        addr: cli.addr,
+        cert: cli.cert,
+    };
+    let mut tls = connect_tls(&args)
         .await
-        .map_err(|e| format!("Failed to connect to {}: {e}", args.addr))?;
-    let tls = connector
-        .connect(server_name, tcp)
+        .map_err(|e| format!("Connection failed: {e:?}"))?;
+    let (msg, _) = register(&mut tls, COORD_USERNAME)
         .await
-        .map_err(|e| format!("TLS handshake with {} failed: {e}", args.addr))?;
-    info!(
-        "Connected to {} over TLS (root CA: {})",
-        args.addr,
-        args.cert.display()
-    );
+        .map_err(|e| format!("{e:?}"))?;
+    info!("[USR  id={}] registered as '{COORD_USERNAME}'", msg.id);
 
     let (read_half, mut write_half) = tokio::io::split(tls);
     let mut reader = tokio::spawn(read_loop(read_half));
-
-    // Register as the coordinator
-    send_msg(&mut write_half, MsgType::Usr, COORD_USERNAME).await?;
 
     // take message from user input
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -202,7 +180,7 @@ fn main() -> ExitCode {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
 
-    let args = Args::parse();
+    let args = Cli::parse();
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -212,7 +190,7 @@ fn main() -> ExitCode {
     let code = match runtime.block_on(run(args)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            debug!("{e}");
+            error!("{e}");
             ExitCode::FAILURE
         }
     };

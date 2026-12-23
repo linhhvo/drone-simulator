@@ -125,16 +125,6 @@ impl Client {
         Ok(drone.udp_seq)
     }
 
-    pub fn accept_udp_seq(&mut self, seq: u32) -> bool {
-        match self.last_udp_seq {
-            Some(last) if (seq.wrapping_sub(last) as i32) <= 0 => false,
-            _ => {
-                self.last_udp_seq = Some(seq);
-                true
-            }
-        }
-    }
-
     /// The UDP address, but only if it was heard from within `max_age`.
     pub fn live_udp_addr(&self, max_age: Duration) -> Option<SocketAddr> {
         match (self.udp_address, self.udp_last_seen) {

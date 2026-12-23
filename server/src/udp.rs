@@ -1,4 +1,4 @@
-use common::message::{MAX_MSG_LENGTH, MsgType, ProtocolMessage, parse_datagram};
+use common::message::{MsgType, ProtocolMessage, UDP_RECV_BUFFER_SIZE, parse_datagram};
 use std::{
     net::SocketAddr,
     sync::Arc,
@@ -8,12 +8,12 @@ use tokio::net::UdpSocket;
 use tracing::{debug, warn};
 
 use crate::{
-    message_handlers::handle_pos,
+    helpers::{PositionSource, update_drone_position},
     shared_state::{LockExt, SharedState},
 };
 
 pub async fn udp_task(socket: Arc<UdpSocket>, state: Arc<SharedState>) {
-    let mut buf = vec![0u8; MAX_MSG_LENGTH];
+    let mut buf = vec![0u8; UDP_RECV_BUFFER_SIZE];
     loop {
         match socket.recv_from(&mut buf).await {
             Ok((n, src)) => handle_datagram(&state, &socket, src, &buf[..n]).await,
@@ -41,26 +41,8 @@ async fn handle_datagram(state: &SharedState, socket: &UdpSocket, src: SocketAdd
     match msg.message_type {
         MsgType::Udp => register_peer(state, socket, src, msg).await,
         MsgType::Pos => {
-            let sender = {
-                let mut clients = state.clients.lock_or_recover();
-                clients
-                    .iter_mut()
-                    .find(|(_, c)| c.udp_address == Some(src))
-                    .map(|(&id, c)| {
-                        c.udp_last_seen = Some(Instant::now());
-                        (id, c.accept_udp_seq(msg.id))
-                    })
-            };
-
-            match sender {
-                None => debug!(%src, "POS from unregistered udp peer, dropped"),
-                Some((_, false)) => {} // stale or duplicate
-                Some((client_id, true)) => {
-                    // No ERR reply over UDP: just log and drop
-                    if let Err(e) = handle_pos(state, msg, None, client_id).await {
-                        debug!(%src, "rejected udp POS: {e}");
-                    }
-                }
+            if let Err(e) = update_drone_position(state, PositionSource::Udp(src), &msg) {
+                debug!(%src, "rejected udp POS: {e}");
             }
         }
         other => debug!(%src, "ignoring {other} over udp"),
