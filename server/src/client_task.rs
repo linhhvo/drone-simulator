@@ -85,15 +85,13 @@ where
         let _ = write_half.shutdown().await;
     });
 
+    let mut msg_buf = vec![0u8; MAX_MSG_LENGTH];
     loop {
-        let mut msg_buf = vec![0u8; MAX_MSG_LENGTH];
-
         // Wait for the first byte of the next message. An idle client is fine: no timeout here.
         if !read_part(
             &mut read_half,
             &mut msg_buf[..1],
             None,
-            false,
             &state,
             address,
             &cancel,
@@ -110,7 +108,6 @@ where
             &mut read_half,
             &mut msg_buf[1..4],
             Some(deadline),
-            true,
             &state,
             address,
             &cancel,
@@ -138,7 +135,6 @@ where
             &mut read_half,
             &mut msg_buf[4..msg_len],
             Some(deadline),
-            true,
             &state,
             address,
             &cancel,

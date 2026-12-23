@@ -42,12 +42,11 @@ pub async fn send_msg(
 
 /// Read exactly `buf.len()` bytes unless the session is cancelled or the deadline expires.
 /// Returns false when the connection should be dropped.
-/// `mid_frame` says whether part of a message has already arrived.
+/// The deadline starts after the first byte of a frame arrives.
 pub async fn read_part<R: AsyncRead + Unpin>(
     read_half: &mut R,
     buf: &mut [u8],
     deadline: Option<Instant>,
-    mid_frame: bool,
     state: &SharedState,
     address: SocketAddr,
     cancel: &CancellationToken,
@@ -68,7 +67,7 @@ pub async fn read_part<R: AsyncRead + Unpin>(
 
     match result {
         Ok(_) => true,
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && !mid_frame => {
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && deadline.is_none() => {
             info!("Client {address} disconnected");
             false
         }

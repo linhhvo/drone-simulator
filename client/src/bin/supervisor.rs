@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     error::Error,
     io,
     path::PathBuf,
@@ -10,12 +10,11 @@ use clap::Parser;
 use client::{
     connection::{DEFAULT_ADDR, DEFAULT_CERT_PATH},
     network::{Args, NetworkEvent, run_network},
-    udp::accept_sequence,
 };
 use common::{
     SUPERVISOR_USERNAME,
     logic::DroneStatus,
-    message::MsgType,
+    message::{MsgType, is_newer},
     payload::{PosPayload, SttPayload},
 };
 use tokio::{sync::mpsc, time::timeout};
@@ -30,7 +29,14 @@ struct Cli {
 
 struct Drone {
     status: DroneStatus,
-    position: Option<(f32, f32, Instant)>,
+    position: Option<Position>,
+}
+
+struct Position {
+    x: f32,
+    y: f32,
+    received_at: Instant,
+    sequence: u32,
 }
 
 type Fleet = BTreeMap<u32, Drone>;
@@ -50,11 +56,13 @@ fn update(fleet: &mut Fleet, id: u32, status: DroneStatus) {
 }
 
 fn show(id: u32, drone: &Drone) {
-    match drone.position {
-        Some((x, y, at)) => println!(
-            "{id} {} ({x}, {y}) age {} ms",
+    match &drone.position {
+        Some(pos) => println!(
+            "{id} {} ({}, {}) age {} ms",
             drone.status,
-            at.elapsed().as_millis()
+            pos.x,
+            pos.y,
+            pos.received_at.elapsed().as_millis()
         ),
         None => println!("{id} {} unknown", drone.status),
     }
@@ -108,7 +116,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     });
     let mut fleet = Fleet::new();
-    let mut last_position = HashMap::new();
     let mut seeded = false;
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
@@ -137,17 +144,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     }
                     MsgType::Stt => {
                         let status: SttPayload = msg.payload.parse()?;
-                        if status.status == DroneStatus::Disconnected {
-                            last_position.remove(&status.drone_id);
-                        }
                         update(&mut fleet, status.drone_id, status.status);
                     }
                     MsgType::Pos => {
                         if let Ok(pos) = msg.payload.parse::<PosPayload>()
                             && let Some(drone) = fleet.get_mut(&pos.drone_id)
-                            && accept_sequence(&mut last_position, pos.drone_id, msg.id)
+                            && drone.position.as_ref().is_none_or(|last| is_newer(msg.id, last.sequence))
                         {
-                            drone.position = Some((pos.x, pos.y, Instant::now()));
+                            drone.position = Some(Position {
+                                x: pos.x,
+                                y: pos.y,
+                                received_at: Instant::now(),
+                                sequence: msg.id,
+                            });
                         }
                     }
                     MsgType::Err => return Err(msg.payload.into()),

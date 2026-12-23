@@ -1,53 +1,30 @@
-use std::{collections::HashMap, fmt};
+use std::collections::HashMap;
 
 use common::logic::{MAX_COORDINATE, MAX_DRONE_SPEED, MIN_COORDINATE};
 
 use crate::client::Client;
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum RegisterError {
-    EmptyUsername,
-    ContainsWhitespace,
-    AlreadyRegistered,
-    UsernameTaken,
-    ClientNotFound,
-}
-
-impl fmt::Display for RegisterError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::EmptyUsername => "missing username payload",
-            Self::ContainsWhitespace => "username cannot contain whitespace",
-            Self::AlreadyRegistered => "this client has already been registered",
-            Self::UsernameTaken => "username already taken",
-            Self::ClientNotFound => "client not found",
-        })
-    }
-}
-
-impl std::error::Error for RegisterError {}
-
 pub fn validate_username(
     clients: &HashMap<u64, Client>,
     client_id: u64,
     payload: &str,
-) -> Result<(), RegisterError> {
+) -> Result<(), &'static str> {
     if payload.is_empty() {
-        return Err(RegisterError::EmptyUsername);
+        return Err("missing username payload");
     }
     if payload.contains(char::is_whitespace) {
-        return Err(RegisterError::ContainsWhitespace);
+        return Err("username cannot contain whitespace");
     }
 
     // Own state first, so re-sending USR reports "already registered".
     match clients.get(&client_id) {
-        None => return Err(RegisterError::ClientNotFound),
-        Some(c) if c.is_registered() => return Err(RegisterError::AlreadyRegistered),
+        None => return Err("client not found"),
+        Some(c) if c.is_registered() => return Err("this client has already been registered"),
         Some(_) => {}
     }
 
     if clients.values().any(|c| c.username() == Some(payload)) {
-        return Err(RegisterError::UsernameTaken);
+        return Err("username already taken");
     }
 
     Ok(())

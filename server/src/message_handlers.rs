@@ -60,11 +60,7 @@ pub async fn handle_usr(
     let mut clients = state.clients.lock_or_recover();
     if let Err(e) = validate_username(&clients, client_id, username) {
         state.metrics.lock_or_recover().add_error_event();
-        slot.send(ProtocolMessage::new(
-            MsgType::Err,
-            parsed_msg.id,
-            e.to_string(),
-        )?);
+        slot.send(ProtocolMessage::new(MsgType::Err, parsed_msg.id, e)?);
         return Ok(());
     }
     let drone_id = (!matches!(username, COORD_USERNAME | SUPERVISOR_USERNAME))

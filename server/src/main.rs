@@ -95,40 +95,31 @@ async fn main() -> Result<()> {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
 
-    let shared_state = Arc::new(SharedState::new());
-
     debug!("server starting...");
 
+    let acceptor = build_tls_acceptor(&args.cert, &args.key)?;
+    info!(
+        "loaded TLS certificate {} and key {}",
+        args.cert.display(),
+        args.key.display()
+    );
+
     let address = SocketAddr::from(([0, 0, 0, 0], args.port));
-
-    let acceptor = match build_tls_acceptor(&args.cert, &args.key) {
-        Ok(a) => {
-            info!(
-                "loaded TLS certificate {} and key {}",
-                args.cert.display(),
-                args.key.display()
-            );
-            a
-        }
-        Err(e) => {
-            error!("failed to set up TLS: {e}");
-            info!("shutting down...");
-            shared_state.metrics.lock_or_recover().add_error_event();
-            return Err(e);
-        }
+    let bind_error = |protocol: &str, e: io::Error| {
+        io::Error::new(
+            e.kind(),
+            format!("failed to bind {protocol} to {address}: {e}"),
+        )
     };
+    let server = TcpListener::bind(address)
+        .await
+        .map_err(|e| bind_error("TCP", e))?;
+    let udp = UdpSocket::bind(address)
+        .await
+        .map_err(|e| bind_error("UDP", e))?;
 
-    let server = match TcpListener::bind(address).await {
-        Ok(s) => s,
-        Err(e) => {
-            error!("failed to bind to address {address}");
-            info!("shutting down...");
-            shared_state.metrics.lock_or_recover().add_error_event();
-            return Err(e);
-        }
-    };
-
-    let udp = Arc::new(UdpSocket::bind(address).await?);
+    let shared_state = Arc::new(SharedState::new());
+    let udp = Arc::new(udp);
     let _ = shared_state.udp_socket.set(Arc::clone(&udp));
     task::spawn(server::udp::udp_task(udp, Arc::clone(&shared_state)));
 
