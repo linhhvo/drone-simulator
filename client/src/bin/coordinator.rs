@@ -8,16 +8,19 @@ use std::{
 
 use clap::Parser;
 use client::{
-    connection::{DEFAULT_ADDR, DEFAULT_CERT_PATH, read_message},
+    connection::{
+        DEFAULT_ADDR, DEFAULT_CERT_PATH, heartbeat_timer, read_session_message, send_command,
+        write_message,
+    },
     network::{Args, connect_tls, register},
 };
 use common::{
     COORD_USERNAME,
-    message::{MsgType, ProtocolMessage},
+    message::{HEARTBEAT, MsgType},
     payload::SttPayload,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
     time::timeout,
 };
 use tracing::{error, info, warn};
@@ -74,7 +77,7 @@ fn parse_command(line: &str) -> Result<Command<'_>, String> {
 }
 
 async fn read_loop<R: AsyncRead + Unpin>(mut reader: R) -> io::Result<()> {
-    while let Some(msg) = read_message(&mut reader).await? {
+    while let Some(msg) = read_session_message(&mut reader).await? {
         match msg.message_type {
             MsgType::Stt => match msg.payload.parse::<SttPayload>() {
                 Ok(p) => info!("[STT] drone #{} is now {}", p.drone_id, p.status),
@@ -88,19 +91,6 @@ async fn read_loop<R: AsyncRead + Unpin>(mut reader: R) -> io::Result<()> {
         }
     }
     Ok(())
-}
-
-async fn send_msg<W: AsyncWrite + Unpin>(
-    writer: &mut W,
-    msg_type: MsgType,
-    payload: &str,
-) -> Result<(), String> {
-    let id = stdrandom::random_u32();
-    let bytes = ProtocolMessage::new(msg_type, id, payload)?.to_bytes();
-    writer
-        .write_all(&bytes)
-        .await
-        .map_err(|e| format!("Error writing message to server: {e}"))
 }
 
 async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
@@ -124,9 +114,11 @@ async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let ctrl_c = tokio::signal::ctrl_c();
     tokio::pin!(ctrl_c);
+    let mut heartbeat = heartbeat_timer();
 
     let reason = loop {
         tokio::select! {
+            _ = heartbeat.tick() => write_message(&mut write_half, &HEARTBEAT).await?,
             line = lines.next_line() => match line {
                 Ok(Some(line)) => {
                     let line = line.trim();
@@ -136,10 +128,10 @@ async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
 
                     match parse_command(line) {
                         Ok(Command::Tsk(drone_id)) => {
-                            send_msg(&mut write_half, MsgType::Tsk, &drone_id.to_string()).await?;
+                            send_command(&mut write_half, MsgType::Tsk, drone_id.to_string()).await?;
                         }
-                        Ok(Command::Lst) => send_msg(&mut write_half, MsgType::Lst, "").await?,
-                        Ok(Command::Tst(p)) => send_msg(&mut write_half, MsgType::Tst, p.unwrap_or("")).await?,
+                        Ok(Command::Lst) => send_command(&mut write_half, MsgType::Lst, "").await?,
+                        Ok(Command::Tst(p)) => send_command(&mut write_half, MsgType::Tst, p.unwrap_or("")).await?,
                         Err(e) => eprintln!("{e}"),
                     }
                 },

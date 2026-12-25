@@ -2,13 +2,15 @@ use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use common::{
     logic::DroneStatus,
-    message::{HEADER_LENGTH, MAX_MSG_LENGTH, MsgType, ProtocolMessage, parse_message},
+    message::{
+        HEADER_LENGTH, LIVENESS_TIMEOUT, MAX_MSG_LENGTH, MsgType, ProtocolMessage, parse_message,
+    },
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     sync::mpsc,
     task,
-    time::{Instant, timeout},
+    time::{Instant, timeout, timeout_at},
 };
 
 use tracing::{debug, info, warn};
@@ -86,24 +88,28 @@ where
     });
 
     let mut msg_buf = vec![0u8; MAX_MSG_LENGTH];
+    let mut expires_at = Instant::now() + LIVENESS_TIMEOUT;
     loop {
-        // Wait for the first byte of the next message. An idle client is fine: no timeout here.
-        if !read_part(
+        let first_byte = read_part(
             &mut read_half,
             &mut msg_buf[..1],
             None,
             &state,
             address,
             &cancel,
-        )
-        .await
-        {
-            break;
+        );
+        match timeout_at(expires_at, first_byte).await {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(_) => {
+                warn!("client {address} liveness timeout");
+                state.metrics.lock_or_recover().add_error_event();
+                break;
+            }
         }
 
-        // Once a message has started, the rest of it must arrive before this deadline.
-        // One deadline for the whole message, so a trickle of bytes can't keep resetting it.
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // Partial bytes cannot extend either deadline.
+        let deadline = expires_at.min(Instant::now() + Duration::from_secs(5));
         if !read_part(
             &mut read_half,
             &mut msg_buf[1..4],
@@ -146,6 +152,7 @@ where
 
         let parsed_msg = match parse_message(&msg_buf[..msg_len]) {
             Ok(m) => {
+                expires_at = Instant::now() + LIVENESS_TIMEOUT;
                 state.metrics.lock_or_recover().add_message();
                 m
             }

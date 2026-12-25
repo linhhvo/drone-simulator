@@ -1,3 +1,4 @@
+use std::time::Duration;
 use tracing::debug;
 
 #[derive(Debug, PartialEq)]
@@ -114,6 +115,14 @@ pub const MAX_MSG_LENGTH: usize = 4096;
 // Keep one extra byte so a truncated oversized datagram still fails the length check.
 pub const UDP_RECV_BUFFER_SIZE: usize = MAX_MSG_LENGTH + 1;
 pub const HEADER_LENGTH: usize = 12;
+
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+pub const LIVENESS_TIMEOUT: Duration = Duration::from_secs(15);
+pub const HEARTBEAT: ProtocolMessage = ProtocolMessage {
+    message_type: MsgType::Tst,
+    id: 0,
+    payload: String::new(),
+};
 
 /// Sequence numbers wrap at u32::MAX. Only the next half of the range is newer.
 pub fn is_newer(seq: u32, previous: u32) -> bool {

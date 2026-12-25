@@ -3,7 +3,7 @@ use std::{collections::HashMap, io, path::PathBuf, sync::Arc, time::Duration};
 use clap::Parser;
 use common::{
     COORD_USERNAME, SUPERVISOR_USERNAME,
-    message::{MsgType, ProtocolMessage},
+    message::{HEARTBEAT, MsgType, ProtocolMessage},
     payload::{PosPayload, UsrReply},
 };
 use tokio::{
@@ -19,7 +19,10 @@ use tokio_rustls::{
 use tracing::{debug, info, warn};
 
 use crate::{
-    connection::{DEFAULT_ADDR, DEFAULT_CERT_PATH, host_of, load_root_store, read_message},
+    connection::{
+        DEFAULT_ADDR, DEFAULT_CERT_PATH, heartbeat_timer, host_of, load_root_store, read_message,
+        read_session_message, send_command, write_message,
+    },
     udp::{REGISTER_RETRY_INTERVAL, UdpChannel, accept_sequence},
 };
 
@@ -171,7 +174,7 @@ async fn connect_and_transmit(
 
     // Keep partial TCP reads alive across select iterations.
     let reader = async {
-        while let Some(m) = read_message(&mut read_half).await? {
+        while let Some(m) = read_session_message(&mut read_half).await? {
             if m.message_type == MsgType::Usr {
                 return Err(SessionError::Fatal(
                     "Unexpected second registration reply".into(),
@@ -191,8 +194,10 @@ async fn connect_and_transmit(
     let mut last_register = tokio::time::Instant::now();
     let mut register_timer = interval(REGISTER_RETRY_INTERVAL);
     register_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut heartbeat = heartbeat_timer();
     loop {
         tokio::select! {
+            _ = heartbeat.tick() => write_message(&mut write_half, &HEARTBEAT).await?,
             cmd = cmd_rx.recv() => match cmd {
                 // POS goes over UDP once registration is acked, otherwise over TCP
                 Some((MsgType::Pos, p)) if udp_acked => {
@@ -201,11 +206,7 @@ async fn connect_and_transmit(
                         debug!("udp POS send failed: {e}"); // it's ok to drop
                     }
                 }
-                Some((t, p)) => {
-                    let id = stdrandom::random_u32();
-                    let bytes = ProtocolMessage::new(t, id, p).map_err(SessionError::Fatal)?.to_bytes();
-                    write_half.write_all(&bytes).await?;
-                }
+                Some((t, p)) => send_command(&mut write_half, t, p).await?,
                 None => break,
             },
 

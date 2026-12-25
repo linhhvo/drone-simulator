@@ -1,14 +1,61 @@
-use std::{io, path::Path};
+use std::{io, path::Path, time::Duration};
 
-use common::message::{HEADER_LENGTH, MAX_MSG_LENGTH, ProtocolMessage, parse_message};
+use common::message::{
+    HEADER_LENGTH, HEARTBEAT, HEARTBEAT_INTERVAL, LIVENESS_TIMEOUT, MAX_MSG_LENGTH, MsgType,
+    ProtocolMessage, parse_message,
+};
 use rustls::{
     RootCertStore,
     pki_types::{CertificateDer, pem::PemObject},
 };
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    time::{Instant, Interval, MissedTickBehavior, interval_at, timeout},
+};
 
 pub const DEFAULT_ADDR: &str = "localhost:2000";
 pub const DEFAULT_CERT_PATH: &str = "./cert/local_rootCA.crt";
+
+pub fn heartbeat_timer() -> Interval {
+    let mut timer = interval_at(Instant::now() + HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL);
+    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    timer
+}
+
+pub async fn send_command<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    kind: MsgType,
+    payload: impl Into<String>,
+) -> io::Result<()> {
+    // Reserve ID zero for automatic echoes, including when a user types an empty tst.
+    let id = stdrandom::random_u32().max(1);
+    let msg = ProtocolMessage::new(kind, id, payload)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    write_message(writer, &msg).await
+}
+
+pub async fn write_message<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    msg: &ProtocolMessage,
+) -> io::Result<()> {
+    timeout(Duration::from_secs(5), writer.write_all(&msg.to_bytes()))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP write timed out"))?
+}
+
+/// Heartbeat echoes refresh the deadline without reaching application code.
+pub async fn read_session_message<R: AsyncRead + Unpin>(
+    reader: &mut R,
+) -> io::Result<Option<ProtocolMessage>> {
+    loop {
+        let frame = timeout(LIVENESS_TIMEOUT, read_message(reader))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "server liveness timeout"))??;
+        if frame.as_ref() != Some(&HEARTBEAT) {
+            return Ok(frame);
+        }
+    }
+}
 
 /// Load the PEM root CA certificate(s) at `path` into a trust store.
 pub fn load_root_store(path: &Path) -> Result<RootCertStore, String> {
