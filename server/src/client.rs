@@ -53,7 +53,6 @@ impl Client {
         self.username.as_deref()
     }
 
-    // Replace in place so a fast publisher cannot push another drone to the back.
     pub fn queue_position(&mut self, id: u32, msg: ProtocolMessage) {
         if let Some((_, pending)) = self.positions.iter_mut().find(|(key, _)| *key == id) {
             *pending = msg;
@@ -75,7 +74,6 @@ impl Client {
         Some(msg)
     }
 
-    /// Shut down this client's tasks
     pub fn disconnect(&self) {
         self.cancel_token.cancel();
     }
@@ -87,12 +85,7 @@ impl Client {
             self.drone = Some(Drone::new(d));
         };
 
-        debug!(
-            address = format!("{:?}", self.address),
-            username = format!("{:?}", self.username),
-            drone = ?self.drone,
-            "client info"
-        );
+        debug!(address = %self.address, username = ?self.username, drone = ?self.drone, "client registered");
     }
 
     pub fn next_msg_id(&mut self) -> u32 {
@@ -116,16 +109,10 @@ impl Client {
         }
 
         drone.assign_task(task);
-        debug!(
-            address = format!("{:?}", self.address),
-            username = format!("{:?}", self.username),
-            drone = ?drone,
-            "client info"
-        );
+        debug!(address = %self.address, username = ?self.username, ?drone, "task assigned");
         Ok(drone.udp_seq)
     }
 
-    /// The UDP address, but only if it was heard from within `max_age`.
     pub fn live_udp_addr(&self, max_age: Duration) -> Option<SocketAddr> {
         match (self.udp_address, self.udp_last_seen) {
             (Some(a), Some(t)) if t.elapsed() <= max_age => Some(a),

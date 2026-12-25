@@ -2,32 +2,24 @@ use std::{
     collections::BTreeMap,
     error::Error,
     io,
-    path::PathBuf,
     time::{Duration, Instant},
 };
 
 use clap::Parser;
 use client::{
-    connection::{DEFAULT_ADDR, DEFAULT_CERT_PATH},
-    network::{Args, NetworkEvent, run_network},
+    network::{ConnectionArgs, NetworkEvent, run_network},
+    username_width,
 };
 use common::{
     SUPERVISOR_USERNAME,
     logic::DroneStatus,
-    message::{MsgType, is_newer},
-    payload::{PosPayload, SttPayload},
+    message::{MsgType, SHUTDOWN_TIMEOUT, is_newer},
+    payload::{LstPayload, PosPayload, SttPayload},
 };
 use tokio::{sync::mpsc, time::timeout};
 
-#[derive(Parser)]
-struct Cli {
-    #[arg(value_name = "HOST:PORT", default_value = DEFAULT_ADDR)]
-    addr: String,
-    #[arg(short, long, default_value = DEFAULT_CERT_PATH)]
-    cert: PathBuf,
-}
-
 struct Drone {
+    username: String,
     status: DroneStatus,
     position: Option<Position>,
 }
@@ -41,30 +33,57 @@ struct Position {
 
 type Fleet = BTreeMap<u32, Drone>;
 
-fn update(fleet: &mut Fleet, id: u32, status: DroneStatus) {
+fn update(fleet: &mut Fleet, id: u32, status: DroneStatus, username: Option<String>) {
     if status == DroneStatus::Disconnected {
         fleet.remove(&id);
+    } else if let Some(drone) = fleet.get_mut(&id) {
+        drone.status = status;
+        if let Some(name) = username {
+            drone.username = name;
+        }
     } else {
-        fleet
-            .entry(id)
-            .and_modify(|d| d.status = status)
-            .or_insert(Drone {
+        fleet.insert(
+            id,
+            Drone {
+                username: username.unwrap_or_else(|| "unknown".into()),
                 status,
                 position: None,
-            });
+            },
+        );
     }
 }
 
-fn show(id: u32, drone: &Drone) {
-    match &drone.position {
-        Some(pos) => println!(
-            "{id} {} ({}, {}) age {} ms",
-            drone.status,
-            pos.x,
-            pos.y,
-            pos.received_at.elapsed().as_millis()
-        ),
-        None => println!("{id} {} unknown", drone.status),
+fn format_age(age: Duration) -> String {
+    let seconds = age.as_secs();
+    match seconds {
+        0 => format!("{} ms ago", age.as_millis()),
+        1..60 => format!("{seconds} s ago"),
+        60..3600 => format!("{} min ago", seconds / 60),
+        _ => format!("{} h ago", seconds / 3600),
+    }
+}
+
+fn show_table<'a>(drones: impl IntoIterator<Item = (&'a u32, &'a Drone)> + Clone) {
+    let width = username_width(drones.clone().into_iter().map(|(_, d)| d.username.as_str()));
+    let row = |id: &str, name: &str, status: &str, position: &str, last_update: &str| {
+        println!("{id:<10}  {name:<width$}  {status:<9}  {position:<16}  {last_update}");
+    };
+    row("ID", "USERNAME", "STATUS", "POSITION", "LAST UPDATE");
+    for (id, drone) in drones {
+        let (position, last_update) = match &drone.position {
+            Some(pos) => (
+                format!("({:.2}, {:.2})", pos.x, pos.y),
+                format_age(pos.received_at.elapsed()),
+            ),
+            None => ("unknown".into(), "-".into()),
+        };
+        row(
+            &id.to_string(),
+            &drone.username,
+            &drone.status.to_string(),
+            &position,
+            &last_update,
+        );
     }
 }
 
@@ -76,35 +95,25 @@ fn query(fleet: &Fleet, line: &str) {
         parts.next(),
         parts.next(),
     ) {
-        ("fleet", None, None) => {
-            if fleet.is_empty() {
-                println!("No drones connected");
-            }
-            for (&id, drone) in fleet {
-                show(id, drone);
-            }
-        }
+        ("lst", None, None) if fleet.is_empty() => println!("No drones connected"),
+        ("lst", None, None) => show_table(fleet),
         ("show", Some(value), None) => match value.parse::<u32>() {
-            Ok(id) if fleet.contains_key(&id) => show(id, &fleet[&id]),
-            Ok(_) => eprintln!("Unknown drone {value}"),
+            Ok(id) => match fleet.get_key_value(&id) {
+                Some(entry) => show_table([entry]),
+                None => eprintln!("Unknown drone {value}"),
+            },
             Err(_) => eprintln!("Invalid drone ID"),
         },
-        _ => eprintln!("Use fleet or show <id>"),
+        _ => eprintln!("Use lst or show <id>"),
     }
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let cli = Cli::parse();
-    let args = Args {
-        username: SUPERVISOR_USERNAME.into(),
-        addr: cli.addr,
-        cert: cli.cert,
-    };
+    let args = ConnectionArgs::parse().with_username(SUPERVISOR_USERNAME);
     let (commands, rx) = mpsc::unbounded_channel();
     let (tx, mut events) = mpsc::channel(64);
     let network = tokio::spawn(run_network(args, rx, tx));
-    commands.send((MsgType::Usr, SUPERVISOR_USERNAME.into()))?;
 
     // A pending terminal read must not hold up shutdown on server disconnect.
     let (input, mut lines) = mpsc::channel(8);
@@ -128,23 +137,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
             },
             event = events.recv() => {
                 let msg = match event {
+                    Some(NetworkEvent::Registered(_)) => {
+                        commands.send((MsgType::Lst, String::new()))?;
+                        continue;
+                    }
                     Some(NetworkEvent::Message(msg)) => msg,
                     Some(NetworkEvent::Disconnected(reason)) => return Err(format!("Supervisor disconnected: {reason:?}").into()),
                     None => return Err("Network task stopped".into()),
                 };
                 match msg.message_type {
-                    MsgType::Usr => {
-                        commands.send((MsgType::Lst, String::new()))?;
-                    }
                     MsgType::Lst => {
-                        let list: BTreeMap<u32, DroneStatus> = serde_json::from_str(&msg.payload)?;
+                        let list: LstPayload = serde_json::from_str(&msg.payload)?;
                         fleet.retain(|id, _| list.contains_key(id));
-                        for (id, status) in list { update(&mut fleet, id, status); }
+                        for (id, (name, status)) in list { update(&mut fleet, id, status, Some(name)); }
                         seeded = true;
                     }
                     MsgType::Stt => {
                         let status: SttPayload = msg.payload.parse()?;
-                        update(&mut fleet, status.drone_id, status.status);
+                        update(&mut fleet, status.drone_id, status.status, status.username);
                     }
                     MsgType::Pos => {
                         if let Ok(pos) = msg.payload.parse::<PosPayload>()
@@ -167,6 +177,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     drop(commands);
     drop(events);
-    timeout(Duration::from_secs(2), network).await??;
+    timeout(SHUTDOWN_TIMEOUT, network).await??;
     Ok(())
 }

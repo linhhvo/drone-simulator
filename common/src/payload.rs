@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fmt::{Display, Formatter},
     str::FromStr,
 };
@@ -7,11 +8,8 @@ use crate::logic::{DroneStatus, Task};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PayloadError {
-    /// A field was absent
     Missing(&'static str),
-    /// A field was present but couldn't be parsed as the expected type
     Invalid { field: &'static str, value: String },
-    /// A float field parsed but was NaN or infinite
     NotFinite(&'static str),
 }
 
@@ -29,7 +27,6 @@ impl Display for PayloadError {
 
 impl std::error::Error for PayloadError {}
 
-/// Take the next whitespace-separated token and parse it as `T`.
 fn next_field<'a, T: FromStr>(
     parts: &mut impl Iterator<Item = &'a str>,
     field: &'static str,
@@ -41,7 +38,6 @@ fn next_field<'a, T: FromStr>(
     })
 }
 
-/// Like `next_field`, but also rejects NaN and infinity (which `f32::from_str` accepts).
 fn next_f32<'a>(
     parts: &mut impl Iterator<Item = &'a str>,
     field: &'static str,
@@ -76,15 +72,13 @@ impl FromStr for PosPayload {
     type Err = PayloadError;
     fn from_str(s: &str) -> Result<Self, PayloadError> {
         let mut parts = s.split_whitespace();
-        let payload = PosPayload {
+        Ok(Self {
             drone_id: next_field(&mut parts, "drone_id")?,
             x: next_f32(&mut parts, "x")?,
             y: next_f32(&mut parts, "y")?,
             vx: next_f32(&mut parts, "vx")?,
             vy: next_f32(&mut parts, "vy")?,
-        };
-
-        Ok(payload)
+        })
     }
 }
 
@@ -107,7 +101,7 @@ impl FromStr for TskPayload {
     type Err = PayloadError;
     fn from_str(s: &str) -> Result<Self, PayloadError> {
         let mut parts = s.split_whitespace();
-        let payload = TskPayload {
+        Ok(Self {
             drone_id: next_field(&mut parts, "drone_id")?,
             task: Task {
                 start_x: next_f32(&mut parts, "start_x")?,
@@ -115,20 +109,25 @@ impl FromStr for TskPayload {
                 fin_x: next_f32(&mut parts, "fin_x")?,
                 fin_y: next_f32(&mut parts, "fin_y")?,
             },
-        };
-
-        Ok(payload)
+        })
     }
 }
+
+pub type LstPayload = BTreeMap<u32, (String, DroneStatus)>;
 
 pub struct SttPayload {
     pub drone_id: u32,
     pub status: DroneStatus,
+    pub username: Option<String>,
 }
 
 impl Display for SttPayload {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {}", self.drone_id, self.status)
+        write!(f, "{} {}", self.drone_id, self.status)?;
+        if let Some(username) = &self.username {
+            write!(f, " {username}")?;
+        }
+        Ok(())
     }
 }
 
@@ -136,12 +135,11 @@ impl FromStr for SttPayload {
     type Err = PayloadError;
     fn from_str(s: &str) -> Result<Self, PayloadError> {
         let mut parts = s.split_whitespace();
-        let payload = SttPayload {
+        Ok(Self {
             drone_id: next_field(&mut parts, "drone_id")?,
             status: next_field(&mut parts, "status")?,
-        };
-
-        Ok(payload)
+            username: parts.next().map(str::to_owned),
+        })
     }
 }
 
@@ -161,13 +159,11 @@ impl FromStr for UsrReply {
     type Err = PayloadError;
     fn from_str(s: &str) -> Result<Self, PayloadError> {
         let mut parts = s.split_whitespace();
-        let payload = UsrReply {
+        Ok(Self {
             username: next_field(&mut parts, "username")?,
             drone_id: next_field(&mut parts, "drone_id")?,
             udp_token: next_field(&mut parts, "udp_token")?,
-        };
-
-        Ok(payload)
+        })
     }
 }
 

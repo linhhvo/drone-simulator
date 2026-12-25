@@ -1,13 +1,9 @@
-use std::{
-    collections::HashMap,
-    net::SocketAddr,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, net::SocketAddr, time::Instant};
 
 use common::{
     COORD_USERNAME, SUPERVISOR_USERNAME,
     logic::DroneStatus,
-    message::{MsgType, ProtocolMessage, is_newer},
+    message::{MsgType, ProtocolMessage, UDP_ENDPOINT_TIMEOUT, is_newer},
     payload::{PosPayload, SttPayload},
 };
 
@@ -19,10 +15,19 @@ use crate::{
 
 type Clients = HashMap<u64, Client>;
 
-/// Called under the same lock as the transition so a disconnect cannot be
-/// overtaken by a late update for a removed drone.
-pub fn route_status(clients: &mut Clients, drone_id: u32, status: DroneStatus) {
-    let payload = SttPayload { drone_id, status }.to_string();
+/// Hold the lock through the status change and notification to preserve their order.
+pub fn route_status(
+    clients: &mut Clients,
+    drone_id: u32,
+    status: DroneStatus,
+    username: Option<String>,
+) {
+    let payload = SttPayload {
+        drone_id,
+        status,
+        username,
+    }
+    .to_string();
     for client in clients.values_mut() {
         let monitor = client.username() == Some(SUPERVISOR_USERNAME);
         if monitor && status == DroneStatus::Disconnected {
@@ -31,9 +36,8 @@ pub fn route_status(clients: &mut Clients, drone_id: u32, status: DroneStatus) {
         let assigned = matches!(status, DroneStatus::Started | DroneStatus::Completed)
             && client.drone.is_some_and(|d| d.drone_id == drone_id);
         if monitor || assigned || client.username() == Some(COORD_USERNAME) {
-            let msg = ProtocolMessage::new(MsgType::Stt, client.next_msg_id(), &payload)
-                .expect("a drone ID and status fit in one frame");
-            if client.tx().try_send(msg).is_err() {
+            let msg = ProtocolMessage::new(MsgType::Stt, client.next_msg_id(), &payload);
+            if !msg.is_ok_and(|msg| client.tx().try_send(msg).is_ok()) {
                 // A missing lifecycle event would leave a stale view of the fleet.
                 client.disconnect();
             }
@@ -50,11 +54,10 @@ pub fn route_position(state: &SharedState, clients: &mut Clients, pos: PosPayloa
     };
     let msg = ProtocolMessage::new(MsgType::Pos, seq, pos.to_string())
         .expect("a validated position fits in one frame");
-    if let Some(addr) = monitor.live_udp_addr(Duration::from_secs(30))
+    if let Some(addr) = monitor.live_udp_addr(UDP_ENDPOINT_TIMEOUT)
         && let Some(socket) = state.udp_socket.get()
     {
         monitor.clear_position(pos.drone_id);
-        // Best effort only. Waiting or retrying would delay fresher samples.
         if let Err(e) = socket.try_send_to(&msg.to_bytes(), addr) {
             tracing::debug!("dropped supervisor datagram: {e}");
         }
@@ -104,7 +107,6 @@ pub(crate) fn update_drone_position(
         return Err("invalid drone".into());
     }
     let Some(seq) = drone.update_position(&pos) else {
-        // A final report may already be in flight when completion is confirmed.
         return Ok(());
     };
     if matches!(source, PositionSource::Udp(_)) {
@@ -112,7 +114,7 @@ pub(crate) fn update_drone_position(
         client.udp_last_seen = Some(Instant::now());
     }
     if drone.status == DroneStatus::Completed {
-        route_status(&mut clients, pos.drone_id, DroneStatus::Completed);
+        route_status(&mut clients, pos.drone_id, DroneStatus::Completed, None);
     }
     route_position(state, &mut clients, pos, seq);
     Ok(())

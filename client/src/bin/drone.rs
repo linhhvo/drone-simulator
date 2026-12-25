@@ -3,9 +3,9 @@ use std::{io::IsTerminal, num::NonZeroU16, process::ExitCode, time::Duration};
 use clap::Parser;
 use client::{
     flight,
-    network::{Args, SessionError, run_network},
+    network::{Args, ConnectionArgs, NetworkEvent, SessionError, run_network},
 };
-use common::{COORD_USERNAME, SUPERVISOR_USERNAME};
+use common::{COORD_USERNAME, MAX_USERNAME_LENGTH, SUPERVISOR_USERNAME, message::SHUTDOWN_TIMEOUT};
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
@@ -21,8 +21,10 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
+    #[arg(short, long)]
+    username: String,
     #[command(flatten)]
-    drone: Args,
+    connection: ConnectionArgs,
     /// Run multiple drones as <username>-1, <username>-2, and so on.
     #[arg(long, default_value = "1")]
     count: NonZeroU16,
@@ -42,11 +44,12 @@ async fn main() -> ExitCode {
         .init();
 
     let Cli {
-        drone,
+        username,
+        connection,
         count,
         reconnect,
     } = Cli::parse();
-    let username = drone.username.trim();
+    let username = username.trim();
     if username.is_empty() || username.contains(char::is_whitespace) {
         error!("A username must be a single nonempty word");
         return ExitCode::FAILURE;
@@ -56,19 +59,27 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    let drone_name = |index: u16| {
+        if count.get() > 1 {
+            format!("{username}-{index}")
+        } else {
+            username.to_owned()
+        }
+    };
+    if drone_name(count.get()).len() > MAX_USERNAME_LENGTH {
+        error!("Username including any suffix must be at most {MAX_USERNAME_LENGTH} bytes");
+        return ExitCode::FAILURE;
+    }
+
     let (shutdown, _) = watch::channel(());
     let mut drones = JoinSet::new();
     for index in 1..=count.get() {
-        let mut args = drone.clone();
-        if count.get() > 1 {
-            args.username = format!("{username}-{index}");
-        }
+        let args = connection.clone().with_username(drone_name(index));
         let stop = shutdown.subscribe();
         drones.spawn(async move {
-            let name = args.username.clone();
-            run_drone(args, reconnect, stop)
+            run_drone(&args, reconnect, stop)
                 .await
-                .map_err(|e| format!("{name}: {e}"))
+                .map_err(|e| format!("{}: {e}", args.username))
         });
     }
 
@@ -88,13 +99,11 @@ async fn main() -> ExitCode {
                 shutdown.send_replace(());
             }
             Some(result) = drones.join_next() => match result {
-                Ok(Ok(())) => {} //task finished normally and run_drone() returned successfully
-                //Tokio successfully executed the task but run_drone() returned an error
+                Ok(Ok(())) => {}
                 Ok(Err(reason)) => {
                     error!("{reason}");
                     status = ExitCode::FAILURE;
                 }
-                //The Tokio task itself failed to complete normally
                 Err(e) => {
                     error!("Drone task failed: {e}");
                     status = ExitCode::FAILURE;
@@ -114,13 +123,13 @@ fn retry_delay(previous_retries: u32, jitter: f64) -> Duration {
 
 #[tracing::instrument(name = "drone", skip_all, fields(username = %args.username))]
 async fn run_drone(
-    args: Args,
+    args: &Args,
     reconnect: bool,
     mut shutdown: watch::Receiver<()>,
 ) -> Result<(), String> {
     let mut retries = 0;
     loop {
-        let reason = match run_session(&args, &mut shutdown, &mut retries).await {
+        let reason = match run_session(args, &mut shutdown, &mut retries).await {
             Ok(()) => return Ok(()),
             Err(SessionError::Retryable(reason)) if reconnect => reason,
             Err(SessionError::Fatal(reason) | SessionError::Retryable(reason)) => {
@@ -151,14 +160,18 @@ async fn run_session(
         biased;
         _ = shutdown.changed() => Ok(()),
         result = async move {
-            let id = flight::register(&args.username, &commands, &mut events).await?;
+            let id = match events.recv().await {
+                Some(NetworkEvent::Registered(id)) => id,
+                Some(NetworkEvent::Disconnected(reason)) => return Err(reason),
+                Some(NetworkEvent::Message(_)) => return Err(SessionError::Fatal("Message before registration".into())),
+                None => return Err(SessionError::Fatal("Network task stopped".into())),
+            };
             *retries = 0;
             flight::run(id, commands, events).await
         } => result,
     };
 
-    // Dropping the command sender lets the network task send TLS close_notify.
-    match timeout(Duration::from_secs(2), &mut network).await {
+    match timeout(SHUTDOWN_TIMEOUT, &mut network).await {
         Ok(joined) => joined.map_err(|e| SessionError::Fatal(e.to_string()))?,
         Err(_) => {
             warn!("Network shutdown timed out");

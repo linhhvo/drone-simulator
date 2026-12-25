@@ -70,6 +70,5 @@ async fn register_peer(
         client.udp_address = Some(src);
         client.udp_last_seen = Some(Instant::now())
     };
-    // Echo it back as the ack. The client retries until it sees this.
     let _ = socket.send_to(&msg.to_bytes(), src).await;
 }

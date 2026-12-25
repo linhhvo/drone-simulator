@@ -4,13 +4,13 @@ use common::message::{
     HEADER_LENGTH, HEARTBEAT, HEARTBEAT_INTERVAL, LIVENESS_TIMEOUT, MAX_MSG_LENGTH, MsgType,
     ProtocolMessage, parse_message,
 };
-use rustls::{
-    RootCertStore,
-    pki_types::{CertificateDer, pem::PemObject},
-};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     time::{Instant, Interval, MissedTickBehavior, interval_at, timeout},
+};
+use tokio_rustls::rustls::{
+    RootCertStore,
+    pki_types::{CertificateDer, pem::PemObject},
 };
 
 pub const DEFAULT_ADDR: &str = "localhost:2000";
@@ -27,7 +27,7 @@ pub async fn send_command<W: AsyncWrite + Unpin>(
     kind: MsgType,
     payload: impl Into<String>,
 ) -> io::Result<()> {
-    // Reserve ID zero for automatic echoes, including when a user types an empty tst.
+    // ID zero distinguishes heartbeats from empty manual echoes.
     let id = stdrandom::random_u32().max(1);
     let msg = ProtocolMessage::new(kind, id, payload)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
@@ -43,7 +43,6 @@ pub async fn write_message<W: AsyncWrite + Unpin>(
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP write timed out"))?
 }
 
-/// Heartbeat echoes refresh the deadline without reaching application code.
 pub async fn read_session_message<R: AsyncRead + Unpin>(
     reader: &mut R,
 ) -> io::Result<Option<ProtocolMessage>> {
@@ -57,7 +56,6 @@ pub async fn read_session_message<R: AsyncRead + Unpin>(
     }
 }
 
-/// Load the PEM root CA certificate(s) at `path` into a trust store.
 pub fn load_root_store(path: &Path) -> Result<RootCertStore, String> {
     let certs = CertificateDer::pem_file_iter(path)
         .map_err(|e| format!("cannot read root CA file {}: {e}", path.display()))?;
@@ -76,7 +74,6 @@ pub fn load_root_store(path: &Path) -> Result<RootCertStore, String> {
     Ok(roots)
 }
 
-/// Host part of `<host>:<port>`, used as the TLS server name
 pub fn host_of(addr: &str) -> Result<&str, String> {
     let (host, _port) = addr
         .rsplit_once(':')
@@ -84,16 +81,12 @@ pub fn host_of(addr: &str) -> Result<&str, String> {
     Ok(host.trim_start_matches('[').trim_end_matches(']'))
 }
 
-/// Read one complete frame from the server.
-/// Returns `Ok(None)` if the server closed the connection between messages.
 pub async fn read_message<R: AsyncRead + Unpin>(
     reader: &mut R,
 ) -> io::Result<Option<ProtocolMessage>> {
     let mut len_buf = [0u8; 4];
 
-    // First byte: end-of-stream here means the server closed the connection.
-    // A server that drops the socket without a TLS close_notify shows up as
-    // UnexpectedEof; between messages that is still just a disconnect.
+    // Treat a missing TLS close_notify as a disconnect only between frames.
     match reader.read(&mut len_buf[..1]).await {
         Ok(0) => return Ok(None),
         Ok(_) => {}

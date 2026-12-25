@@ -43,7 +43,6 @@ struct Args {
     key: PathBuf,
 }
 
-/// Load the PEM certificate chain and private key and build a TLS acceptor from them.
 fn build_tls_acceptor(cert_path: &Path, key_path: &Path) -> Result<TlsAcceptor> {
     let invalid = |msg: String| io::Error::new(io::ErrorKind::InvalidData, msg);
 
@@ -63,7 +62,6 @@ fn build_tls_acceptor(cert_path: &Path, key_path: &Path) -> Result<TlsAcceptor> 
         )));
     }
 
-    // Accepts PKCS#8, PKCS#1 (RSA) and SEC1 (EC) PEM private keys.
     let key = PrivateKeyDer::from_pem_file(key_path).map_err(|e| {
         invalid(format!(
             "cannot read private key file {}: {e}",
@@ -83,10 +81,8 @@ fn build_tls_acceptor(cert_path: &Path, key_path: &Path) -> Result<TlsAcceptor> 
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Exits with usage/help output on invalid arguments.
     let args = Args::parse();
 
-    // set up tracing for logging
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
     tracing_subscriber::fmt()
@@ -123,11 +119,12 @@ async fn main() -> Result<()> {
     let _ = shared_state.udp_socket.set(Arc::clone(&udp));
     task::spawn(server::udp::udp_task(udp, Arc::clone(&shared_state)));
 
+    let mut next_client_id = 0u64;
     loop {
         debug!("waiting for connection...");
         let (socket, addr) = match server.accept().await {
             Ok((s, a)) => {
-                info!("Accepting connection from {}", a.to_string());
+                info!("Accepting connection from {a}");
                 (s, a)
             }
             Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => {
@@ -142,12 +139,12 @@ async fn main() -> Result<()> {
             }
         };
 
+        let client_id = next_client_id;
+        next_client_id = next_client_id.wrapping_add(1);
         let state = Arc::clone(&shared_state);
         let acceptor = acceptor.clone();
 
         task::spawn(async move {
-            // The handshake runs in the client's own task, with a deadline, so a slow or
-            // stalled client can't hold up the accept loop.
             let tls_stream = match timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(socket)).await {
                 Ok(Ok(s)) => s,
                 Ok(Err(e)) => {
@@ -162,9 +159,6 @@ async fn main() -> Result<()> {
                 }
             };
 
-            let client_id = state
-                .next_client_id
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             state.metrics.lock_or_recover().add_connection();
 
             if let Err(e) = client_task(client_id, state, tls_stream, addr).await {

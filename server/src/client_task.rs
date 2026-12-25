@@ -3,7 +3,8 @@ use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use common::{
     logic::DroneStatus,
     message::{
-        HEADER_LENGTH, LIVENESS_TIMEOUT, MAX_MSG_LENGTH, MsgType, ProtocolMessage, parse_message,
+        HEADER_LENGTH, LIVENESS_TIMEOUT, MAX_MSG_LENGTH, MsgType, ProtocolMessage,
+        SHUTDOWN_TIMEOUT, parse_message,
     },
 };
 use tokio::{
@@ -42,7 +43,6 @@ where
 
     let (mut read_half, mut write_half) = tokio::io::split(socket);
 
-    // separate task for writing message to client
     let state_for_writer = Arc::clone(&state);
     let writer_cancel = cancel.clone();
     task::spawn(async move {
@@ -79,17 +79,15 @@ where
                 },
                 Err(_) => warn!("write to client {address} timed out"),
             }
-            // A failed writer can no longer reply, even if the peer keeps sending.
             writer_cancel.cancel();
             return;
         }
-        // Send TLS close_notify and close the write side once there is nothing left to send.
-        let _ = write_half.shutdown().await;
+        let _ = timeout(SHUTDOWN_TIMEOUT, write_half.shutdown()).await;
     });
 
     let mut msg_buf = vec![0u8; MAX_MSG_LENGTH];
     let mut expires_at = Instant::now() + LIVENESS_TIMEOUT;
-    loop {
+    let result = loop {
         let first_byte = read_part(
             &mut read_half,
             &mut msg_buf[..1],
@@ -100,15 +98,14 @@ where
         );
         match timeout_at(expires_at, first_byte).await {
             Ok(true) => {}
-            Ok(false) => break,
+            Ok(false) => break Ok(()),
             Err(_) => {
                 warn!("client {address} liveness timeout");
                 state.metrics.lock_or_recover().add_error_event();
-                break;
+                break Ok(());
             }
         }
 
-        // Partial bytes cannot extend either deadline.
         let deadline = expires_at.min(Instant::now() + Duration::from_secs(5));
         if !read_part(
             &mut read_half,
@@ -120,23 +117,17 @@ where
         )
         .await
         {
-            break;
+            break Ok(());
         }
 
         let msg_len = u32::from_be_bytes(msg_buf[..4].try_into().unwrap()) as usize;
-        // If length is outside of bound [HEADER_LENGTH, MAX_MSG_LENGTH], write ERR message to client
         if !(HEADER_LENGTH..=MAX_MSG_LENGTH).contains(&msg_len) {
             warn!(msg_len, "invalid message length");
             state.metrics.lock_or_recover().add_error_event();
 
-            // ignore Err sent from send_err because this branch is breaking out of the read loop anyway
-            send_msg(MsgType::Err, &tx, None, "invalid message length", &state)
-                .await
-                .ok();
-            break;
+            break send_msg(MsgType::Err, &tx, None, "invalid message length", &state).await;
         }
 
-        // Read the rest of the message
         if !read_part(
             &mut read_half,
             &mut msg_buf[4..msg_len],
@@ -147,7 +138,7 @@ where
         )
         .await
         {
-            break;
+            break Ok(());
         }
 
         let parsed_msg = match parse_message(&msg_buf[..msg_len]) {
@@ -160,10 +151,7 @@ where
                 warn!("failed to parse message: {:?}", e.err);
                 state.metrics.lock_or_recover().add_error_event();
 
-                send_msg(MsgType::Err, &tx, e.request_msg_id, e.err.as_str(), &state)
-                    .await
-                    .ok();
-                break;
+                break send_msg(MsgType::Err, &tx, e.request_msg_id, &e.err, &state).await;
             }
         };
 
@@ -175,28 +163,38 @@ where
             "received message",
         );
 
-        let handler_result: Result<(), String> = match parsed_msg.message_type {
+        let kind = parsed_msg.message_type;
+        let handler_result = match kind {
             MsgType::Tst => handle_tst(&tx, parsed_msg).await,
             MsgType::Met => handle_met(&state, parsed_msg, &tx).await,
             MsgType::Usr => handle_usr(&state, parsed_msg, &tx, client_id).await,
             MsgType::Tsk => handle_tsk(&state, parsed_msg, &tx, client_id).await,
-            MsgType::Lst => handle_lst(&state, parsed_msg, &tx).await,
+            MsgType::Lst => handle_lst(&state, parsed_msg, &tx, client_id).await,
             MsgType::Pos => handle_pos(&state, parsed_msg, &tx, client_id).await,
             _ => {
                 warn!("invalid message type");
-                Err(String::from("invalid message type"))
+                break Ok(());
             }
         };
 
-        if handler_result.is_err() {
-            break;
+        if let Err(e) = handler_result {
+            break Err(format!("{kind} handler failed: {e}"));
         }
-    } // end of read loop
+    };
 
     let mut clients = state.clients.lock_or_recover();
     if let Some(drone) = clients.remove(&client_id).and_then(|c| c.drone) {
-        route_status(&mut clients, drone.drone_id, DroneStatus::Disconnected);
+        route_status(
+            &mut clients,
+            drone.drone_id,
+            DroneStatus::Disconnected,
+            None,
+        );
     }
     info!("Removed client {} from state", address);
-    Ok(())
+    // A disconnected writer can close the reply queue while a handler is waiting.
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
+    result.map_err(io::Error::other)
 }

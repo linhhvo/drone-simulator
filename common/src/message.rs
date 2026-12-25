@@ -34,13 +34,11 @@ impl MsgType {
         }
     }
 
-    /// 3 letters and a space byte
     pub fn to_bytes(self) -> [u8; 4] {
         let b = self.as_str().as_bytes();
         [b[0], b[1], b[2], b' ']
     }
 
-    /// Parse the 4 type bytes of a frame
     pub fn from_bytes(bytes: &[u8]) -> Option<MsgType> {
         let [a, b, c, b' '] = *<&[u8; 4]>::try_from(bytes).ok()? else {
             return None;
@@ -118,6 +116,8 @@ pub const HEADER_LENGTH: usize = 12;
 
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 pub const LIVENESS_TIMEOUT: Duration = Duration::from_secs(15);
+pub const UDP_ENDPOINT_TIMEOUT: Duration = Duration::from_secs(30);
+pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 pub const HEARTBEAT: ProtocolMessage = ProtocolMessage {
     message_type: MsgType::Tst,
     id: 0,
@@ -129,7 +129,7 @@ pub fn is_newer(seq: u32, previous: u32) -> bool {
     (seq.wrapping_sub(previous) as i32) > 0
 }
 
-/// Parse one complete frame. The caller has already checked the length field.
+/// The caller must validate the length prefix before parsing.
 pub fn parse_message(frame: &[u8]) -> Result<ProtocolMessage, MsgReadError> {
     if frame.len() < HEADER_LENGTH {
         return Err(MsgReadError {
@@ -147,7 +147,6 @@ pub fn parse_message(frame: &[u8]) -> Result<ProtocolMessage, MsgReadError> {
         });
     };
 
-    // No trim here: the payload is exactly what the sender wrote.
     let payload = str::from_utf8(&frame[12..]).map_err(|e| MsgReadError {
         request_msg_id: Some(id),
         err: format!("cannot convert payload bytes to string: {e}"),
@@ -160,7 +159,6 @@ pub fn parse_message(frame: &[u8]) -> Result<ProtocolMessage, MsgReadError> {
     })
 }
 
-/// Validate and parse one complete UDP datagram
 pub fn parse_datagram(data: &[u8]) -> Result<ProtocolMessage, MsgReadError> {
     let length = data
         .get(..4)

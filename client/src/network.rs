@@ -1,16 +1,16 @@
-use std::{collections::HashMap, io, path::PathBuf, sync::Arc, time::Duration};
+use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use clap::Parser;
 use common::{
     COORD_USERNAME, SUPERVISOR_USERNAME,
-    message::{HEARTBEAT, MsgType, ProtocolMessage},
-    payload::{PosPayload, UsrReply},
+    message::{HEARTBEAT, MsgType, ProtocolMessage, SHUTDOWN_TIMEOUT, UDP_ENDPOINT_TIMEOUT},
+    payload::UsrReply,
 };
 use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,
     sync::mpsc::{Sender, UnboundedReceiver},
-    time::{MissedTickBehavior, interval, sleep, timeout},
+    time::{Instant, MissedTickBehavior, interval, sleep, timeout},
 };
 use tokio_rustls::{
     TlsConnector,
@@ -23,7 +23,7 @@ use crate::{
         DEFAULT_ADDR, DEFAULT_CERT_PATH, heartbeat_timer, host_of, load_root_store, read_message,
         read_session_message, send_command, write_message,
     },
-    udp::{REGISTER_RETRY_INTERVAL, UdpChannel, accept_sequence},
+    udp::{REGISTER_RETRY_INTERVAL, UdpChannel},
 };
 
 const UDP_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
@@ -49,6 +49,7 @@ impl From<io::Error> for SessionError {
 }
 
 pub enum NetworkEvent {
+    Registered(u32),
     Message(ProtocolMessage),
     Disconnected(SessionError),
 }
@@ -57,19 +58,33 @@ pub type Command = (MsgType, String);
 
 #[derive(Clone, Parser)]
 #[command(version)]
-pub struct Args {
-    #[arg(short, long, value_name = "USERNAME")]
-    pub username: String,
+pub struct ConnectionArgs {
     #[arg(value_name = "HOST:PORT", default_value = DEFAULT_ADDR)]
-    pub addr: String,
+    addr: String,
     #[arg(short, long, value_name = "PATH", default_value = DEFAULT_CERT_PATH)]
+    cert: PathBuf,
+}
+
+impl ConnectionArgs {
+    pub fn with_username(self, username: impl Into<String>) -> Args {
+        Args {
+            username: username.into(),
+            addr: self.addr,
+            cert: self.cert,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Args {
+    pub username: String,
+    pub addr: String,
     pub cert: PathBuf,
 }
 
 pub async fn connect_tls(
     args: &Args,
 ) -> Result<tokio_rustls::client::TlsStream<TcpStream>, SessionError> {
-    // Trust only the given root CA, and verify the server's certificate against it.
     let roots = load_root_store(&args.cert).map_err(SessionError::Fatal)?;
     let tls_config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_safe_default_protocol_versions()
@@ -91,20 +106,10 @@ pub async fn connect_tls(
         .map_err(|_| SessionError::Retryable(format!("connection to {} timed out", args.addr)))??)
 }
 
-pub(crate) fn registration_reply(msg: &ProtocolMessage) -> Result<UsrReply, SessionError> {
-    if msg.message_type != MsgType::Usr {
-        return Err(SessionError::Fatal("Expected registration reply".into()));
-    }
-    msg.payload
-        .parse()
-        .map_err(|_| SessionError::Fatal("Invalid registration reply".into()))
-}
-
-/// Finish registration before accepting commands or using the UDP credentials.
 pub async fn register(
     tls: &mut tokio_rustls::client::TlsStream<TcpStream>,
     username: &str,
-) -> Result<(ProtocolMessage, UsrReply), SessionError> {
+) -> Result<UsrReply, SessionError> {
     let username = username.trim();
     let request = ProtocolMessage::new(MsgType::Usr, stdrandom::random_u32(), username)
         .map_err(SessionError::Fatal)?;
@@ -127,14 +132,24 @@ pub async fn register(
             msg.payload
         )));
     }
-    let reply = registration_reply(&msg)?;
+    if msg.message_type != MsgType::Usr {
+        return Err(SessionError::Fatal("Expected registration reply".into()));
+    }
+    let reply = msg
+        .payload
+        .parse::<UsrReply>()
+        .map_err(|_| SessionError::Fatal("Invalid registration reply".into()))?;
     let role = matches!(username, COORD_USERNAME | SUPERVISOR_USERNAME);
     if reply.username != username || (reply.drone_id == 0) != role {
         return Err(SessionError::Fatal(
             "Unexpected registration identity".into(),
         ));
     }
-    Ok((msg, reply))
+    info!(
+        drone_id = reply.drone_id,
+        "[USR  id={}] registered as '{username}'", msg.id
+    );
+    Ok(reply)
 }
 
 async fn connect_and_transmit(
@@ -152,22 +167,19 @@ async fn connect_and_transmit(
         args.cert.display()
     );
 
-    let Some((kind, name)) = cmd_rx.recv().await else {
-        return Ok(());
-    };
-    if kind != MsgType::Usr || name.trim() != args.username.trim() {
-        return Err(SessionError::Fatal(
-            "Expected a matching registration request".into(),
-        ));
-    }
-    let (msg, reply) = tokio::select! {
+    let reply = tokio::select! {
         _ = event_tx.closed() => return Ok(()),
-        result = register(&mut tls, &name) => result?,
+        result = register(&mut tls, &args.username) => result?,
     };
-    if event_tx.send(NetworkEvent::Message(msg)).await.is_err() {
+    if event_tx
+        .send(NetworkEvent::Registered(reply.drone_id))
+        .await
+        .is_err()
+    {
         return Ok(());
     }
 
+    let supervisor = reply.username == SUPERVISOR_USERNAME;
     let udp_token = reply.udp_token;
     let udp = UdpChannel::connect(tls.get_ref().0.peer_addr()?).await?;
     let (mut read_half, mut write_half) = tokio::io::split(tls);
@@ -180,6 +192,9 @@ async fn connect_and_transmit(
                     "Unexpected second registration reply".into(),
                 ));
             }
+            if m.message_type == MsgType::Pos && !supervisor {
+                continue;
+            }
             if event_tx.send(NetworkEvent::Message(m)).await.is_err() {
                 break;
             }
@@ -188,10 +203,8 @@ async fn connect_and_transmit(
     };
     tokio::pin!(reader);
 
-    let mut udp_acked = false;
+    let mut udp_valid_until = Instant::now();
     let mut pos_seq: u32 = 0;
-    let mut last_pos_seq: HashMap<u32, u32> = HashMap::new();
-    let mut last_register = tokio::time::Instant::now();
     let mut register_timer = interval(REGISTER_RETRY_INTERVAL);
     register_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut heartbeat = heartbeat_timer();
@@ -199,42 +212,34 @@ async fn connect_and_transmit(
         tokio::select! {
             _ = heartbeat.tick() => write_message(&mut write_half, &HEARTBEAT).await?,
             cmd = cmd_rx.recv() => match cmd {
-                // POS goes over UDP once registration is acked, otherwise over TCP
-                Some((MsgType::Pos, p)) if udp_acked => {
+                Some((MsgType::Pos, p)) if Instant::now() < udp_valid_until => {
                     pos_seq = pos_seq.wrapping_add(1);
                     if let Err(e) = udp.send_pos(pos_seq, p).await {
-                        debug!("udp POS send failed: {e}"); // it's ok to drop
+                        debug!("udp POS send failed: {e}");
                     }
                 }
                 Some((t, p)) => send_command(&mut write_half, t, p).await?,
                 None => break,
             },
 
-            // Retry until acknowledged, then refresh the UDP registration.
             _ = register_timer.tick() => {
-                if !udp_acked || last_register.elapsed() >= UDP_REFRESH_INTERVAL {
-                    last_register = tokio::time::Instant::now();
-                    if let Err(e) = udp.register(udp_token).await {
-                        debug!("udp register failed: {e}");
-                    }
+                if let Err(e) = udp.register(udp_token).await {
+                    debug!("udp register failed: {e}");
                 }
             }
 
             udp_msg = udp.recv() => match udp_msg {
                 Ok(Some(m)) => match m.message_type {
                     MsgType::Udp if m.payload.parse() == Ok(udp_token) => {
-                        if !udp_acked {
+                        let now = Instant::now();
+                        if now >= udp_valid_until {
                             info!("UDP channel established");
                         }
-                        udp_acked = true;
+                        udp_valid_until = now + UDP_ENDPOINT_TIMEOUT;
+                        register_timer.reset_after(UDP_REFRESH_INTERVAL);
                     }
-                    MsgType::Pos => {
-                        // The supervisor orders both transports together and forgets departing IDs.
-                        if args.username == SUPERVISOR_USERNAME ||
-                            m.payload.parse::<PosPayload>().is_ok_and(|p| accept_sequence(&mut last_pos_seq, p.drone_id, m.id))
-                        {
-                            event_tx.try_send(NetworkEvent::Message(m)).ok();
-                        }
+                    MsgType::Pos if supervisor => {
+                        event_tx.try_send(NetworkEvent::Message(m)).ok();
                     }
                     _ => {}
                 },
@@ -251,7 +256,7 @@ async fn connect_and_transmit(
             }
         }
     }
-    let _ = write_half.shutdown().await;
+    let _ = timeout(SHUTDOWN_TIMEOUT, write_half.shutdown()).await;
     Ok(())
 }
 

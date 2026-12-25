@@ -15,8 +15,14 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+<<<<<<< HEAD
 rustls = { version = "0.23", default-features = false, features = [
     "ring",
     "std",
     "tls12",
 ] }
+=======
+
+[dev-dependencies]
+server = { path = "../server" }
+>>>>>>> 0f314c4 (add length limit for username; change lst output format; clean up)

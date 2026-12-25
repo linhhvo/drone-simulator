@@ -11,7 +11,6 @@ use tracing::{debug, info, warn};
 
 use crate::shared_state::{LockExt, SharedState};
 
-/// Build and send message to the client
 pub async fn send_msg(
     msg_type: MsgType,
     tx: &Sender<ProtocolMessage>,
@@ -23,26 +22,13 @@ pub async fn send_msg(
         warn!(payload);
     }
     let id = id.unwrap_or_else(stdrandom::random_u32);
-    match ProtocolMessage::new(msg_type, id, payload) {
-        Ok(m) => {
-            debug!(%msg_type, id, "queueing message");
-            if let Err(e) = tx.send(m).await {
-                warn!("failed to send {:?} message: {:?}", msg_type, e);
-                return Err("failed to send message".to_string());
-            }
-        }
-        Err(e) => {
-            warn!("failed to build {:?} message: {:?}", msg_type, e);
-            state.metrics.lock_or_recover().add_error_event();
-            return Err("failed to build message".to_string());
-        }
-    }
-    Ok(())
+    let msg = ProtocolMessage::new(msg_type, id, payload).inspect_err(|_| {
+        state.metrics.lock_or_recover().add_error_event();
+    })?;
+    debug!(%msg_type, id, "queueing message");
+    tx.send(msg).await.map_err(|e| e.to_string())
 }
 
-/// Read exactly `buf.len()` bytes unless the session is cancelled or the deadline expires.
-/// Returns false when the connection should be dropped.
-/// The deadline starts after the first byte of a frame arrives.
 pub async fn read_part<R: AsyncRead + Unpin>(
     read_half: &mut R,
     buf: &mut [u8],

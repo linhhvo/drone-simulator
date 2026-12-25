@@ -1,5 +1,3 @@
-use std::io::{self, Error, ErrorKind::InvalidData};
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -20,10 +18,5 @@ impl Metric {
 
     pub fn add_error_event(&mut self) {
         self.errors += 1
-    }
-
-    pub fn to_string(&self) -> io::Result<String> {
-        serde_json::to_string(self)
-            .map_err(|_| Error::new(InvalidData, "failed to serialize metrics"))
     }
 }

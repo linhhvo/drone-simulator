@@ -33,7 +33,6 @@ impl Drone {
         self.status = DroneStatus::Started
     }
 
-    /// Return the outgoing sequence only when the drone has an active task.
     pub fn update_position(&mut self, pos: &PosPayload) -> Option<u32> {
         let task = self.current_task?;
         self.udp_seq = self.udp_seq.wrapping_add(1);

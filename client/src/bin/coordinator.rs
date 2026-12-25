@@ -1,23 +1,19 @@
 use std::{
     error::Error,
     io::{self, IsTerminal},
-    path::PathBuf,
     process::ExitCode,
-    time::Duration,
 };
 
 use clap::Parser;
 use client::{
-    connection::{
-        DEFAULT_ADDR, DEFAULT_CERT_PATH, heartbeat_timer, read_session_message, send_command,
-        write_message,
-    },
-    network::{Args, connect_tls, register},
+    connection::{heartbeat_timer, read_session_message, send_command, write_message},
+    network::{Args, ConnectionArgs, connect_tls, register},
+    username_width,
 };
 use common::{
     COORD_USERNAME,
-    message::{HEARTBEAT, MsgType},
-    payload::SttPayload,
+    message::{HEARTBEAT, MsgType, SHUTDOWN_TIMEOUT},
+    payload::{LstPayload, SttPayload},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
@@ -29,24 +25,10 @@ use tracing_subscriber::EnvFilter;
 enum Command<'a> {
     Tsk(u32),
     Lst,
-    Tst(Option<&'a str>),
+    Tst(&'a str),
 }
 
-#[derive(Parser)]
-#[command(version)]
-struct Cli {
-    #[arg(value_name = "HOST:PORT", default_value = DEFAULT_ADDR)]
-    addr: String,
-    #[arg(short, long, value_name = "PATH", default_value = DEFAULT_CERT_PATH)]
-    cert: PathBuf,
-}
-
-/// Parse one line of operator input.
 fn parse_command(line: &str) -> Result<Command<'_>, String> {
-    let line = line.trim();
-    if line.is_empty() {
-        return Err("empty command".to_string());
-    }
     let (name, rest) = line
         .split_once(char::is_whitespace)
         .map_or((line, ""), |(n, r)| (n, r.trim()));
@@ -69,8 +51,7 @@ fn parse_command(line: &str) -> Result<Command<'_>, String> {
             }
             Command::Lst
         }
-        // Everything after the command name is the echo text, spaces included.
-        "tst" => Command::Tst((!rest.is_empty()).then_some(rest)),
+        "tst" => Command::Tst(rest),
         other => return Err(format!("command {other} is not supported for this client")),
     };
     Ok(command)
@@ -84,7 +65,17 @@ async fn read_loop<R: AsyncRead + Unpin>(mut reader: R) -> io::Result<()> {
                 Err(e) => warn!("invalid STT payload '{}': {e}", msg.payload),
             },
             MsgType::Tsk => info!("[TSK] task assigned to drone #{}", msg.payload.trim()),
-            MsgType::Lst => println!("{}", msg.payload),
+            MsgType::Lst => match serde_json::from_str::<LstPayload>(&msg.payload) {
+                Ok(drones) if drones.is_empty() => println!("No drones connected"),
+                Ok(drones) => {
+                    let width = username_width(drones.values().map(|(name, _)| name.as_str()));
+                    println!("{:<10}  {:<width$}  STATUS", "ID", "USERNAME");
+                    for (id, (name, status)) in drones {
+                        println!("{id:<10}  {name:<width$}  {status}");
+                    }
+                }
+                Err(e) => warn!("invalid LST payload '{}': {e}", msg.payload),
+            },
             MsgType::Tst => info!("[TST] echo: {}", msg.payload),
             MsgType::Err => warn!("[ERR] {}", msg.payload),
             _ => {}
@@ -93,24 +84,17 @@ async fn read_loop<R: AsyncRead + Unpin>(mut reader: R) -> io::Result<()> {
     Ok(())
 }
 
-async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
-    let args = Args {
-        username: COORD_USERNAME.into(),
-        addr: cli.addr,
-        cert: cli.cert,
-    };
+async fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let mut tls = connect_tls(&args)
         .await
         .map_err(|e| format!("Connection failed: {e:?}"))?;
-    let (msg, _) = register(&mut tls, COORD_USERNAME)
+    register(&mut tls, &args.username)
         .await
         .map_err(|e| format!("{e:?}"))?;
-    info!("[USR  id={}] registered as '{COORD_USERNAME}'", msg.id);
 
     let (read_half, mut write_half) = tokio::io::split(tls);
     let mut reader = tokio::spawn(read_loop(read_half));
 
-    // take message from user input
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let ctrl_c = tokio::signal::ctrl_c();
     tokio::pin!(ctrl_c);
@@ -131,7 +115,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                             send_command(&mut write_half, MsgType::Tsk, drone_id.to_string()).await?;
                         }
                         Ok(Command::Lst) => send_command(&mut write_half, MsgType::Lst, "").await?,
-                        Ok(Command::Tst(p)) => send_command(&mut write_half, MsgType::Tst, p.unwrap_or("")).await?,
+                        Ok(Command::Tst(text)) => send_command(&mut write_half, MsgType::Tst, text).await?,
                         Err(e) => eprintln!("{e}"),
                     }
                 },
@@ -152,18 +136,18 @@ async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         }
     };
 
-    // User quit: send TLS close_notify and close our write side, then give the
-    // server a moment to finish and hang up so any last responses get printed.
     info!("Disconnecting ({reason})...");
-    let _ = write_half.shutdown().await;
-    if timeout(Duration::from_secs(2), &mut reader).await.is_err() {
+    let shutdown = async {
+        let _ = write_half.shutdown().await;
+        let _ = (&mut reader).await;
+    };
+    if timeout(SHUTDOWN_TIMEOUT, shutdown).await.is_err() {
         reader.abort();
     }
     Ok(())
 }
 
 fn main() -> ExitCode {
-    // set up tracing for logging
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("debug"));
 
     tracing_subscriber::fmt()
@@ -172,7 +156,7 @@ fn main() -> ExitCode {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
 
-    let args = Cli::parse();
+    let args = ConnectionArgs::parse().with_username(COORD_USERNAME);
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

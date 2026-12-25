@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use common::{
     logic::{DroneStatus, Task},
-    message::{MsgType, ProtocolMessage},
+    message::MsgType,
     payload::{PosPayload, SttPayload, TskPayload},
 };
 use tokio::{
@@ -11,7 +11,7 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use crate::network::{Command, NetworkEvent, SessionError, registration_reply};
+use crate::network::{Command, NetworkEvent, SessionError};
 
 const DRONE_SPEED: f32 = 10.0;
 const TELEMETRY_INTERVAL: Duration = Duration::from_millis(50);
@@ -29,7 +29,6 @@ impl Flight {
         let distance = dx.hypot(dy);
         let elapsed = self.started.elapsed().as_secs_f32();
 
-        // Keep reporting the destination until the server confirms completion.
         if DRONE_SPEED * elapsed >= distance {
             return PosPayload {
                 drone_id,
@@ -52,30 +51,6 @@ impl Flight {
     }
 }
 
-async fn next_message(
-    events: &mut Receiver<NetworkEvent>,
-) -> Result<ProtocolMessage, SessionError> {
-    match events.recv().await {
-        Some(NetworkEvent::Message(msg)) => Ok(msg),
-        Some(NetworkEvent::Disconnected(reason)) => Err(reason),
-        None => Err(SessionError::Fatal("Network task stopped".into())),
-    }
-}
-
-pub async fn register(
-    username: &str,
-    commands: &UnboundedSender<Command>,
-    events: &mut Receiver<NetworkEvent>,
-) -> Result<u32, SessionError> {
-    commands
-        .send((MsgType::Usr, username.to_owned()))
-        .map_err(|e| SessionError::Retryable(e.to_string()))?;
-    let msg = next_message(events).await?;
-    let drone_id = registration_reply(&msg)?.drone_id;
-    info!(%username, drone_id, "Registered, waiting for task");
-    Ok(drone_id)
-}
-
 pub async fn run(
     drone_id: u32,
     commands: UnboundedSender<Command>,
@@ -86,8 +61,13 @@ pub async fn run(
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {
-            event = next_message(&mut events) => {
-                let msg = event?;
+            event = events.recv() => {
+                let msg = match event {
+                    Some(NetworkEvent::Message(msg)) => msg,
+                    Some(NetworkEvent::Disconnected(reason)) => return Err(reason),
+                    Some(NetworkEvent::Registered(_)) => return Err(SessionError::Fatal("Already registered".into())),
+                    None => return Err(SessionError::Fatal("Network task stopped".into())),
+                };
                 match msg.message_type {
                     MsgType::Tsk => match msg.payload.parse::<TskPayload>() {
                         Ok(p) if p.drone_id == drone_id => {

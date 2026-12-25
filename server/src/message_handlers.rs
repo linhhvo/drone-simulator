@@ -8,7 +8,6 @@ use common::{
 };
 use rand::random_range;
 use tokio::sync::mpsc::Sender;
-use tracing::warn;
 
 use crate::{
     helpers::{PositionSource, route_position, route_status, update_drone_position},
@@ -21,11 +20,7 @@ pub async fn handle_tst(
     tx: &Sender<ProtocolMessage>,
     parsed_msg: ProtocolMessage,
 ) -> Result<(), String> {
-    if let Err(e) = tx.send(parsed_msg).await {
-        warn!("failed to echo TST message: {:?}", e);
-        return Err(e.to_string());
-    }
-    Ok(())
+    tx.send(parsed_msg).await.map_err(|e| e.to_string())
 }
 
 pub async fn handle_met(
@@ -33,19 +28,9 @@ pub async fn handle_met(
     parsed_msg: ProtocolMessage,
     tx: &Sender<ProtocolMessage>,
 ) -> Result<(), String> {
-    let metrics_json = state
-        .metrics
-        .lock_or_recover()
-        .to_string()
-        .map_err(|e| e.to_string())?;
-    return send_msg(
-        MsgType::Met,
-        tx,
-        Some(parsed_msg.id),
-        metrics_json.as_str(),
-        state,
-    )
-    .await;
+    let payload =
+        serde_json::to_string(&*state.metrics.lock_or_recover()).map_err(|e| e.to_string())?;
+    send_msg(MsgType::Met, tx, Some(parsed_msg.id), &payload, state).await
 }
 
 pub async fn handle_usr(
@@ -55,7 +40,6 @@ pub async fn handle_usr(
     client_id: u64,
 ) -> Result<(), String> {
     let username = parsed_msg.payload.trim();
-    // Make the identity visible only when its registration reply can be queued.
     let slot = tx.reserve().await.map_err(|e| e.to_string())?;
     let mut clients = state.clients.lock_or_recover();
     if let Err(e) = validate_username(&clients, client_id, username) {
@@ -75,7 +59,7 @@ pub async fn handle_usr(
     client.register_user(payload.username, drone_id);
     slot.send(reply);
     if let Some(id) = drone_id {
-        route_status(&mut clients, id, DroneStatus::Idle);
+        route_status(&mut clients, id, DroneStatus::Idle, Some(username.into()));
     }
     Ok(())
 }
@@ -114,7 +98,7 @@ fn assign(state: &SharedState, client_id: u64, payload: &str) -> Result<(), Stri
         .map_err(|_| "drone unavailable")?;
     let seq = target.assign_task(task)?;
     slot.send(msg);
-    route_status(&mut clients, drone_id, DroneStatus::Started);
+    route_status(&mut clients, drone_id, DroneStatus::Started, None);
     let initial = PosPayload {
         drone_id,
         x: drone.x,
@@ -142,15 +126,27 @@ pub async fn handle_lst(
     state: &SharedState,
     parsed_msg: ProtocolMessage,
     tx: &Sender<ProtocolMessage>,
+    client_id: u64,
 ) -> Result<(), String> {
-    // Queue the snapshot while holding the same lock used to publish status changes.
+    // Queue the snapshot under the lock so newer status updates cannot overtake it.
     let slot = tx.reserve().await.map_err(|e| e.to_string())?;
     let clients = state.clients.lock_or_recover();
-    let drones: HashMap<_, _> = clients
+    let drones = clients
         .values()
-        .filter_map(|c| c.drone.map(|d| (d.drone_id, d.status)))
-        .collect();
-    let payload = serde_json::to_string(&drones).map_err(|e| e.to_string())?;
+        .filter_map(|c| Some((c.drone?, c.username()?)));
+    let payload = match clients.get(&client_id).and_then(|c| c.username()) {
+        Some(COORD_USERNAME | SUPERVISOR_USERNAME) => {
+            let list: HashMap<_, _> = drones
+                .map(|(d, name)| (d.drone_id, (name, d.status)))
+                .collect();
+            serde_json::to_string(&list)
+        }
+        _ => {
+            let list: HashMap<_, _> = drones.map(|(d, _)| (d.drone_id, d.status)).collect();
+            serde_json::to_string(&list)
+        }
+    }
+    .map_err(|e| e.to_string())?;
     let reply = ProtocolMessage::new(MsgType::Lst, parsed_msg.id, payload)
         .or_else(|e| ProtocolMessage::new(MsgType::Err, parsed_msg.id, e))?;
     slot.send(reply);

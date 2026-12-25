@@ -1,6 +1,0 @@
-# Only send Cargo inputs and Rust sources to the builder.
-**
-!Cargo.toml
-!Cargo.lock
-!*/Cargo.toml
-!*/src/**/*.rs
