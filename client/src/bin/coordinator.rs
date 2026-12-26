@@ -1,8 +1,4 @@
-use std::{
-    error::Error,
-    io::{self, IsTerminal},
-    process::ExitCode,
-};
+use std::{error::Error, io, process::ExitCode};
 
 use clap::Parser;
 use client::{
@@ -20,7 +16,6 @@ use tokio::{
     time::timeout,
 };
 use tracing::{error, info, warn};
-use tracing_subscriber::EnvFilter;
 
 enum Command<'a> {
     Tsk(u32),
@@ -148,13 +143,7 @@ async fn run(args: Args) -> Result<(), Box<dyn Error>> {
 }
 
 fn main() -> ExitCode {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("debug"));
-
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .with_ansi(std::io::stderr().is_terminal())
-        .init();
+    client::init_tracing();
 
     let args = ConnectionArgs::parse().with_username(COORD_USERNAME);
 

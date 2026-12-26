@@ -110,6 +110,8 @@ fn query(fleet: &Fleet, line: &str) {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
+    client::init_tracing();
+
     let args = ConnectionArgs::parse().with_username(SUPERVISOR_USERNAME);
     let (commands, rx) = mpsc::unbounded_channel();
     let (tx, mut events) = mpsc::channel(64);

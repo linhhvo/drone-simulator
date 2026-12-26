@@ -1,4 +1,4 @@
-use std::{io::IsTerminal, num::NonZeroU16, process::ExitCode, time::Duration};
+use std::{num::NonZeroU16, process::ExitCode, time::Duration};
 
 use clap::Parser;
 use client::{
@@ -12,7 +12,6 @@ use tokio::{
     time::{sleep, timeout},
 };
 use tracing::{Instrument, error, info, warn};
-use tracing_subscriber::EnvFilter;
 
 const EVENT_QUEUE_CAPACITY: usize = 64;
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
@@ -35,13 +34,7 @@ struct Cli {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .with_writer(std::io::stderr)
-        .with_ansi(std::io::stderr().is_terminal())
-        .init();
+    client::init_tracing();
 
     let Cli {
         username,
