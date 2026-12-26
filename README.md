@@ -4,6 +4,9 @@ A networking project for coordinating simulated delivery drones. This project is
 
 **Tech stack** — Rust, Tokio, rustls, Serde, Clap
 
+### Demo
+<img height="720" alt="demo" src="demo.gif" />
+
 ## What I learned
 
 - Build networked applications in Rust using ownership, borrowing and explicit error handling.
