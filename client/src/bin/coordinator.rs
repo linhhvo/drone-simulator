@@ -7,7 +7,7 @@ use std::{
 use clap::Parser;
 use client::{
     connection::{heartbeat_timer, read_session_message, send_command, write_message},
-    network::{Args, ConnectionArgs, connect_tls, register},
+    network::{Args, ConnectionArgs, SessionError, connect_tls, register},
     username_width,
 };
 use common::{
@@ -125,7 +125,7 @@ async fn run(args: Args) -> Result<(), Box<dyn Error>> {
             res = &mut reader => {
                 return match res {
                     Ok(Ok(())) => {
-                        println!("Server closed the connection.");
+                        println!("{}", SessionError::Closed);
                         Ok(())
                     }
                     Ok(Err(e)) => Err(format!("Connection lost: {e}").into()),

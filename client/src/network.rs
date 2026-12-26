@@ -1,4 +1,4 @@
-use std::{io, path::PathBuf, sync::Arc, time::Duration};
+use std::{fmt, io, path::PathBuf, sync::Arc, time::Duration};
 
 use clap::Parser;
 use common::{
@@ -32,8 +32,18 @@ const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub enum SessionError {
+    Closed,
     Retryable(String),
     Fatal(String),
+}
+
+impl fmt::Display for SessionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Closed => "Server closed the connection.",
+            Self::Retryable(reason) | Self::Fatal(reason) => reason,
+        })
+    }
 }
 
 impl From<io::Error> for SessionError {
@@ -196,10 +206,10 @@ async fn connect_and_transmit(
                 continue;
             }
             if event_tx.send(NetworkEvent::Message(m)).await.is_err() {
-                break;
+                return Ok(());
             }
         }
-        Ok::<(), SessionError>(())
+        Err(SessionError::Closed)
     };
     tokio::pin!(reader);
 
@@ -208,7 +218,7 @@ async fn connect_and_transmit(
     let mut register_timer = interval(REGISTER_RETRY_INTERVAL);
     register_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut heartbeat = heartbeat_timer();
-    loop {
+    let result = loop {
         tokio::select! {
             _ = heartbeat.tick() => write_message(&mut write_half, &HEARTBEAT).await?,
             cmd = cmd_rx.recv() => match cmd {
@@ -219,7 +229,7 @@ async fn connect_and_transmit(
                     }
                 }
                 Some((t, p)) => send_command(&mut write_half, t, p).await?,
-                None => break,
+                None => break Ok(()),
             },
 
             _ = register_timer.tick() => {
@@ -250,14 +260,11 @@ async fn connect_and_transmit(
                 }
             },
 
-            res = &mut reader => {
-                res?;
-                break;
-            }
+            res = &mut reader => break res,
         }
-    }
+    };
     let _ = timeout(SHUTDOWN_TIMEOUT, write_half.shutdown()).await;
-    Ok(())
+    result
 }
 
 pub async fn run_network(
@@ -265,10 +272,7 @@ pub async fn run_network(
     cmd_rx: UnboundedReceiver<Command>,
     event_tx: Sender<NetworkEvent>,
 ) {
-    let reason = match connect_and_transmit(args, cmd_rx, &event_tx).await {
-        Ok(()) => SessionError::Retryable("connection closed".into()),
-        Err(e) => e,
-    };
-
-    event_tx.send(NetworkEvent::Disconnected(reason)).await.ok();
+    if let Err(reason) = connect_and_transmit(args, cmd_rx, &event_tx).await {
+        event_tx.send(NetworkEvent::Disconnected(reason)).await.ok();
+    }
 }

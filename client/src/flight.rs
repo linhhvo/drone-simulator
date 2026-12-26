@@ -93,8 +93,7 @@ pub async fn run(
             _ = ticker.tick(), if flight.is_some() => {
                 let pos = flight.as_ref().unwrap().position(drone_id);
                 debug!(%pos, "Reporting position");
-                commands.send((MsgType::Pos, pos.to_string()))
-                    .map_err(|e| SessionError::Retryable(e.to_string()))?;
+                let _ = commands.send((MsgType::Pos, pos.to_string()));
             }
         }
     }

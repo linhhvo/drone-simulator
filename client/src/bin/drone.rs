@@ -79,12 +79,13 @@ async fn main() -> ExitCode {
         drones.spawn(async move {
             run_drone(&args, reconnect, stop)
                 .await
-                .map_err(|e| format!("{}: {e}", args.username))
+                .map_err(|e| (args.username, e))
         });
     }
 
     let mut status = ExitCode::SUCCESS;
     let mut stopping = false;
+    let mut reported_close = false;
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
     while !drones.is_empty() {
@@ -100,8 +101,14 @@ async fn main() -> ExitCode {
             }
             Some(result) = drones.join_next() => match result {
                 Ok(Ok(())) => {}
-                Ok(Err(reason)) => {
-                    error!("{reason}");
+                Ok(Err((_, SessionError::Closed))) => {
+                    if !reported_close {
+                        println!("{}", SessionError::Closed);
+                        reported_close = true;
+                    }
+                }
+                Ok(Err((username, reason))) => {
+                    error!("{username}: {reason}");
                     status = ExitCode::FAILURE;
                 }
                 Err(e) => {
@@ -126,15 +133,12 @@ async fn run_drone(
     args: &Args,
     reconnect: bool,
     mut shutdown: watch::Receiver<()>,
-) -> Result<(), String> {
+) -> Result<(), SessionError> {
     let mut retries = 0;
     loop {
         let reason = match run_session(args, &mut shutdown, &mut retries).await {
-            Ok(()) => return Ok(()),
-            Err(SessionError::Retryable(reason)) if reconnect => reason,
-            Err(SessionError::Fatal(reason) | SessionError::Retryable(reason)) => {
-                return Err(reason);
-            }
+            Err(e @ (SessionError::Closed | SessionError::Retryable(_))) if reconnect => e,
+            result => return result,
         };
         let delay = retry_delay(retries, stdrandom::fast_f64());
         retries = retries.saturating_add(1);

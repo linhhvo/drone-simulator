@@ -7,7 +7,7 @@ use std::{
 
 use clap::Parser;
 use client::{
-    network::{ConnectionArgs, NetworkEvent, run_network},
+    network::{ConnectionArgs, NetworkEvent, SessionError, run_network},
     username_width,
 };
 use common::{
@@ -138,11 +138,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
             event = events.recv() => {
                 let msg = match event {
                     Some(NetworkEvent::Registered(_)) => {
-                        commands.send((MsgType::Lst, String::new()))?;
+                        let _ = commands.send((MsgType::Lst, String::new()));
                         continue;
                     }
                     Some(NetworkEvent::Message(msg)) => msg,
-                    Some(NetworkEvent::Disconnected(reason)) => return Err(format!("Supervisor disconnected: {reason:?}").into()),
+                    Some(NetworkEvent::Disconnected(SessionError::Closed)) => {
+                        println!("{}", SessionError::Closed);
+                        break;
+                    }
+                    Some(NetworkEvent::Disconnected(reason)) => return Err(format!("Supervisor disconnected: {reason}").into()),
                     None => return Err("Network task stopped".into()),
                 };
                 match msg.message_type {
