@@ -14,7 +14,7 @@ use tokio::{
 };
 use tokio_rustls::{
     TlsConnector,
-    rustls::{ClientConfig, crypto::ring, pki_types::ServerName},
+    rustls::{ClientConfig, crypto::aws_lc_rs, pki_types::ServerName},
 };
 use tracing::{debug, info, warn};
 
@@ -86,7 +86,7 @@ pub async fn connect_tls(
     args: &Args,
 ) -> Result<tokio_rustls::client::TlsStream<TcpStream>, SessionError> {
     let roots = load_root_store(&args.cert).map_err(SessionError::Fatal)?;
-    let tls_config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+    let tls_config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .map_err(|e| SessionError::Fatal(e.to_string()))?
         .with_root_certificates(roots)
