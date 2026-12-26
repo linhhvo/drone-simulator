@@ -52,7 +52,7 @@ Use a Rust toolchain that supports the 2024 edition. Run the commands from the w
     - `server/cert/server.key`: Matching private key 
     - `client/cert/local_rootCA.crt`: Root CA certificate used by all clients to verify the server 
 
-2. Start the server on port `2000` for both TCP and UDP. Omitting `--cert` and `--key` parameters uses the default file paths above.
+2. Start the server on port `2000` for both TCP and UDP. 
 
    ```fish
    cargo run -p server -- 2000 --cert server/cert/server.crt --key server/cert/server.key
